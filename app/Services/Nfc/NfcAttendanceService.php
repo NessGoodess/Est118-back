@@ -10,6 +10,8 @@ use App\Models\AcademicYear;
 use App\Models\Enrollment;
 use App\Models\GeneralAttendance;
 use App\Models\RecentReading;
+use App\Services\AttendanceRulesService;
+use App\Services\StudentPhotoPathService;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 

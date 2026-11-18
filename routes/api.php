@@ -29,7 +29,8 @@ use App\Http\Controllers\Nfc\NfcAssignmentController;
 use App\Http\Controllers\Nfc\NfcCredentialController;
 use App\Http\Controllers\Nfc\NfcReaderSlotController;
 use App\Http\Controllers\NotificationController;
-use App\Http\Controllers\ScheduleController;
+use App\Http\Controllers\Schedules\ScheduleController;
+use App\Http\Controllers\Schedules\ScheduleImportController;
 // enums
 use App\Http\Controllers\School\AcademicYearController;
 use App\Http\Controllers\School\ReEnrollmentApplicationController;
@@ -105,6 +106,7 @@ Route::group(['middleware' => ['auth:sanctum', 'verified']], function () {
     Route::post('/record', [AttendanceController::class, 'recordAttendance']);
     Route::post('/record-batch', [AttendanceController::class, 'recordAttendanceBatch']);
     Route::get('/schedules', [ScheduleController::class, 'index']);
+    Route::post('/schedules/import', [ScheduleImportController::class, 'store']);
 });
 
 /**

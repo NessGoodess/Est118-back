@@ -1,8 +1,9 @@
 <?php
 
-namespace App\Http\Controllers;
+namespace App\Http\Controllers\Schedules;
 
 use App\Enums\TeacherStatus;
+use App\Http\Controllers\Controller;
 use App\Models\ClassGroup;
 use App\Models\Schedule;
 use App\Models\Teacher;

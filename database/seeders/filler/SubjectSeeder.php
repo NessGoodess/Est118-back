@@ -25,10 +25,6 @@ class SubjectSeeder extends Seeder
             ['name' => 'Inglés', 'code' => null, 'description' => null],
             ['name' => 'Artes', 'code' => null, 'description' => null],
             ['name' => 'Educación Física', 'code' => null, 'description' => null],
-            ['name' => 'Diseño Industrial', 'code' => null, 'description' => null],
-            ['name' => 'Confección del Vestido e Industria Textil', 'code' => null, 'description' => null],
-            ['name' => 'Máquinas Herramienta y Sistemas de Control', 'code' => null, 'description' => null],
-            ['name' => 'Informática', 'code' => null, 'description' => null],
             ['name' => 'Tecnología', 'code' => 'TECNOLOGIA', 'description' => 'Slot de aula para desdoble de talleres.'],
         ];
 

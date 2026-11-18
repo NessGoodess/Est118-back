@@ -58,6 +58,11 @@ class Schedule extends Model
         return $this->belongsTo(Teacher::class);
     }
 
+    public function attendances(): HasMany
+    {
+        return $this->hasMany(Attendance::class);
+    }
+
     /**
      * The roles that belong to the Schedule
      *

@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use Database\Seeders\PermissionSeeder;
 use Illuminate\Console\Command;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
@@ -21,7 +22,7 @@ class PermissionsAdmin extends Command
      *
      * @var string
      */
-    protected $description = 'Reassign all permissions to admin roles';
+    protected $description = 'Registra permisos faltantes y reasigna todos al rol admin';
 
     /**
      * Execute the console command.
@@ -36,16 +37,23 @@ class PermissionsAdmin extends Command
             return;
         }
 
+        app()[PermissionRegistrar::class]->forgetCachedPermissions();
+
+        foreach (PermissionSeeder::names() as $permission) {
+            Permission::findOrCreate($permission, 'web');
+        }
+
         $adminRole = Role::where('name', 'admin')->first();
- 
+
         if (! $adminRole) {
             $this->error('Role "admin" not found');
 
             return;
         }
 
-        $adminRole->givePermissionTo(Permission::all());
+        $adminRole->syncPermissions(Permission::all());
+        app()[PermissionRegistrar::class]->forgetCachedPermissions();
 
-        $this->info('Permissions reassigned successfully');
+        $this->info('Permissions registered and reassigned to admin');
     }
 }

@@ -16,109 +16,7 @@ class PermissionSeeder extends Seeder
     {
         app()[PermissionRegistrar::class]->forgetCachedPermissions();
 
-        $permissions = [
-            // Users
-            'create users',
-            'edit users',
-            'delete users',
-            'view users',
-
-            // Students
-            'view students',
-            'create students',
-            'edit students',
-            'delete students',
-
-            // Teachers
-            'view teachers',
-            'create teachers',
-            'edit teachers',
-            'delete teachers',
-            'invite teacher accounts',
-
-            // Staff
-            'view staff',
-            'create staff',
-            'edit staff',
-            'delete staff',
-            'invite staff accounts',
-            'view student photos',
-            'manage student photos',
-
-            // Teacher / staff badges (student cards keep view/edit students)
-            'print credentials',
-
-            // Credential reprint requests: reception asks, school control approves, comptroller charges
-            'request credential reprints',
-            'approve credential reprints',
-            'register credential payments',
-
-            // Admissions
-            'view pre-enrollments',
-            'create pre-enrollments',
-            'edit pre-enrollments',
-            'delete pre-enrollments',
-            'view admission enrollment',
-            'edit admission enrollment',
-            'manage admission cycles',
-            'manage re-enrollment',
-
-            // Academic years (school calendar cycles)
-            'view academic years',
-            'create academic years',
-            'delete academic years',
-
-            // General attendance (NFC)
-            'view general attendance',
-            'manage nfc readings',
-            'edit general attendance',
-
-            // Class attendance / reports (sidebar)
-            'view attendance',
-            'edit attendance',
-            'view own schedules',
-            'view group schedules',
-            'view all schedules',
-            'view reports',
-
-            // Announcements
-            'create announcements',
-            'view announcements',
-            'edit announcements',
-            'delete announcements',
-
-            // Galleries (photo albums)
-            'create galleries',
-            'view galleries',
-            'edit galleries',
-            'delete galleries',
-
-            // Events
-            'create events',
-            'view events',
-            'edit events',
-            'delete events',
-
-            // Identity banners (home carousel)
-            'create identity banners',
-            'view identity banners',
-            'edit identity banners',
-            'delete identity banners',
-
-            // Legal PDFs (privacy, school rules, internal photos notice)
-            'create legal documents',
-            'view legal documents',
-            'edit legal documents',
-            'delete legal documents',
-
-            // Misc used by UI
-            'manage settings',
-            'view groups',
-            'edit student workshops',
-            'manage export templates',
-        ];
-
-        foreach ($permissions as $permission) {
+        foreach (self::names() as $permission) {
             Permission::findOrCreate($permission, 'web');
         }
 
@@ -212,5 +110,114 @@ class PermissionSeeder extends Seeder
         $this->command->info('Permissions and roles created successfully');
         $this->command->info('Admin role synced with all permissions.');
         $this->command->warn('Re-run or adjust other roles with: php artisan permissions:admin');
+    }
+
+    /**
+     * @return list<string>
+     */
+    public static function names(): array
+    {
+        return [
+            // Users
+            'create users',
+            'edit users',
+            'delete users',
+            'view users',
+
+            // Students
+            'view students',
+            'create students',
+            'edit students',
+            'delete students',
+
+            // Teachers
+            'view teachers',
+            'create teachers',
+            'edit teachers',
+            'delete teachers',
+            'invite teacher accounts',
+
+            // Staff
+            'view staff',
+            'create staff',
+            'edit staff',
+            'delete staff',
+            'invite staff accounts',
+            'view student photos',
+            'manage student photos',
+
+            // Teacher / staff badges (student cards keep view/edit students)
+            'print credentials',
+
+            // Credential reprint requests: reception asks, school control approves, comptroller charges
+            'request credential reprints',
+            'approve credential reprints',
+            'register credential payments',
+
+            // Admissions
+            'view pre-enrollments',
+            'create pre-enrollments',
+            'edit pre-enrollments',
+            'delete pre-enrollments',
+            'view admission enrollment',
+            'edit admission enrollment',
+            'manage admission cycles',
+            'manage re-enrollment',
+
+            // Academic years (school calendar cycles)
+            'view academic years',
+            'create academic years',
+            'delete academic years',
+
+            // General attendance (NFC)
+            'view general attendance',
+            'manage nfc readings',
+            'edit general attendance',
+
+            // Class attendance / reports (sidebar)
+            'view attendance',
+            'edit attendance',
+            'view own schedules',
+            'view group schedules',
+            'view all schedules',
+            'import schedules',
+            'view reports',
+
+            // Announcements
+            'create announcements',
+            'view announcements',
+            'edit announcements',
+            'delete announcements',
+
+            // Galleries (photo albums)
+            'create galleries',
+            'view galleries',
+            'edit galleries',
+            'delete galleries',
+
+            // Events
+            'create events',
+            'view events',
+            'edit events',
+            'delete events',
+
+            // Identity banners (home carousel)
+            'create identity banners',
+            'view identity banners',
+            'edit identity banners',
+            'delete identity banners',
+
+            // Legal PDFs (privacy, school rules, internal photos notice)
+            'create legal documents',
+            'view legal documents',
+            'edit legal documents',
+            'delete legal documents',
+
+            // Misc used by UI
+            'manage settings',
+            'view groups',
+            'edit student workshops',
+            'manage export templates',
+        ];
     }
 }

@@ -23,7 +23,12 @@ class SchedulePolicy
 
     public function create(User $user): bool
     {
-        return $user->can('view all schedules');
+        return $user->can('view all schedules') || $user->can('import schedules');
+    }
+
+    public function import(User $user): bool
+    {
+        return $user->can('import schedules');
     }
 
     public function update(User $user, Schedule $schedule): bool

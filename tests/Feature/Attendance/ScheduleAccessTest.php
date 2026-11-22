@@ -66,6 +66,18 @@ class ScheduleAccessTest extends TestCase
             ->assertJsonCount(0, 'schedules');
     }
 
+    public function test_import_permission_alone_can_list_endpoint(): void
+    {
+        $user = User::factory()->create();
+        $this->grant($user, ['import schedules']);
+        Sanctum::actingAs($user);
+
+        $this->getJson('/api/schedules')
+            ->assertOk()
+            ->assertJsonPath('scope', 'none')
+            ->assertJsonCount(0, 'schedules');
+    }
+
     public function test_teacher_cannot_record_attendance_on_foreign_slot(): void
     {
         [$own, $other] = $this->twoTeacherSchedules();
@@ -120,6 +132,39 @@ class ScheduleAccessTest extends TestCase
         $ids = collect($response->json('schedules'))->pluck('id');
         $this->assertTrue($ids->contains($own['schedule']->id));
         $this->assertTrue($ids->contains($other['schedule']->id));
+        $this->assertNotEmpty($response->json('schedules.0.teacher_name'));
+    }
+
+    public function test_filters_only_returns_catalog_without_schedules(): void
+    {
+        [$own] = $this->twoTeacherSchedules();
+        $user = User::factory()->create();
+        $this->grant($user, ['view attendance', 'view all schedules']);
+        Sanctum::actingAs($user);
+
+        $yearId = $own['group']->academic_year_id;
+        $this->getJson('/api/schedules?filters_only=1&academic_year_id='.$yearId)
+            ->assertOk()
+            ->assertJsonPath('scope', 'all')
+            ->assertJsonCount(0, 'schedules')
+            ->assertJsonFragment(['id' => $own['group']->id]);
+    }
+
+    public function test_academic_year_filter_limits_schedules(): void
+    {
+        [$own] = $this->twoTeacherSchedules();
+        $otherYear = AcademicYear::factory()->create(['is_active' => false]);
+        $user = User::factory()->create();
+        $this->grant($user, ['view attendance', 'view all schedules']);
+        Sanctum::actingAs($user);
+
+        $this->getJson('/api/schedules?academic_year_id='.$otherYear->id)
+            ->assertOk()
+            ->assertJsonCount(0, 'schedules');
+
+        $this->getJson('/api/schedules?academic_year_id='.$own['group']->academic_year_id)
+            ->assertOk()
+            ->assertJsonFragment(['id' => $own['schedule']->id]);
     }
 
     /**

@@ -180,11 +180,24 @@ class ScheduleWorkbookReader
     }
 
     /**
+     * Extrae grado + letras de grupo (1A, 1 ABC, 2 DEF, 1H).
+     * Ignora sufijos de salón («Aula de Medios», «Taller») para no tomar la A de «Aula».
+     *
      * @return array{grade:string,letters:list<string>}|null
      */
     public function parseLetterBlock(string $value): ?array
     {
-        if (! preg_match('/([123])\s*[°º]?\s*([A-Ha-h](?:[\s,.-]*[A-Ha-h])*)/u', $value, $m)) {
+        $head = $this->letterBlockHead($value);
+        if ($head === '') {
+            return null;
+        }
+
+        // Grado + solo letras sueltas o bloque compacto (ABC / DEF), sin palabras.
+        if (! preg_match(
+            '/([123])\s*[°º]?\s*([A-Ha-h](?:[\s,.\-\/]*[A-Ha-h])*)/u',
+            $head,
+            $m
+        )) {
             return null;
         }
 
@@ -199,6 +212,25 @@ class ScheduleWorkbookReader
             'grade' => $m[1],
             'letters' => $unique,
         ];
+    }
+
+    /**
+     * Recorta el valor al prefijo de grupos, antes de «Aula», «Taller», etc.
+     */
+    public function letterBlockHead(string $value): string
+    {
+        $trimmed = trim($value);
+        if ($trimmed === '') {
+            return '';
+        }
+
+        $parts = preg_split(
+            '/\b(aula|taller|medios|dibujo|laboratorio|salon|salón)\b/iu',
+            $trimmed,
+            2
+        );
+
+        return trim((string) ($parts[0] ?? $trimmed));
     }
 
     public function isIgnorableCell(string $normalized): bool

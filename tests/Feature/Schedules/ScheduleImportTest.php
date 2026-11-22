@@ -350,6 +350,42 @@ class ScheduleImportTest extends TestCase
         $this->assertSame(0, Schedule::query()->whereNotNull('teacher_id')->count());
     }
 
+    public function test_import_ignores_inactive_teacher_with_same_name(): void
+    {
+        $year = $this->seedYearWithGroup('2°', 'A');
+        Subject::query()->firstOrCreate(['name' => 'Español']);
+        $this->tecnologia();
+        $active = $this->makeTeacher('Alejandro', 'García');
+        $inactive = $this->makeTeacher('Alejandro', 'López', 'inactive');
+
+        $ss = new Spreadsheet;
+        $sheet = $ss->getActiveSheet();
+        $sheet->setTitle('Alejandro');
+        $sheet->fromArray([
+            ['Hora', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'],
+            ['07:00-07:50', '2 A', '2 A', '2 A', '2 A', '2 A'],
+        ]);
+        $path = sys_get_temp_dir().DIRECTORY_SEPARATOR.'docentes-baja.xlsx';
+        (new Xlsx($ss))->save($path);
+
+        $summary = app(ScheduleImportService::class)->import(
+            academicYearId: $year->id,
+            gruposPath: $this->writeGruposFixture(),
+            docentesPath: $path,
+            dryRun: false,
+        );
+
+        $this->assertTrue($summary->canApply);
+        $this->assertSame([], $summary->teachers['ambiguous']);
+        $this->assertNotContains($inactive->id, collect($summary->catalog['teachers'])->pluck('id'));
+        $this->assertTrue(
+            Schedule::query()->where('teacher_id', $active->id)->exists()
+        );
+        $this->assertFalse(
+            Schedule::query()->where('teacher_id', $inactive->id)->exists()
+        );
+    }
+
     public function test_import_matches_second_given_name(): void
     {
         $year = $this->seedYearWithGroup('2°', 'A');
@@ -472,6 +508,249 @@ class ScheduleImportTest extends TestCase
         $this->assertSame(0, Schedule::query()->count());
     }
 
+    public function test_dry_run_blocks_regular_vs_workshop_same_group(): void
+    {
+        $year = $this->seedYearWithGroup('2°', 'A');
+        Subject::query()->firstOrCreate(['name' => 'Español']);
+        $this->tecnologia();
+        $this->seedWorkshops($year);
+        $this->makeTeacher('Raymundo', 'Cruz Islas');
+
+        $grupos = new Spreadsheet;
+        $sheet = $grupos->getActiveSheet();
+        $sheet->setTitle('2A');
+        $sheet->fromArray([
+            ['Hora', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'],
+            ['10:00-12:00', 'Español', 'Español', 'Español', 'Español', 'Español'],
+        ]);
+        $gruposPath = sys_get_temp_dir().DIRECTORY_SEPARATOR.'grupos-regular-vs-taller.xlsx';
+        (new Xlsx($grupos))->save($gruposPath);
+
+        $summary = app(ScheduleImportService::class)->import(
+            academicYearId: $year->id,
+            gruposPath: $gruposPath,
+            docentesPath: $this->writeDocentesFixture(),
+            dryRun: true,
+        );
+
+        $groupConflicts = array_values(array_filter(
+            $summary->conflicts,
+            fn (array $c): bool => ($c['type'] ?? '') === 'group'
+        ));
+
+        $this->assertNotEmpty($groupConflicts);
+        $this->assertFalse($summary->canApply);
+        $this->assertSame(0, Schedule::query()->count());
+    }
+
+    public function test_dry_run_allows_multiple_workshops_same_group(): void
+    {
+        $year = $this->seedYearWithGroup('2°', 'A');
+        $this->tecnologia();
+        $this->seedWorkshops($year);
+        $this->makeTeacher('Raymundo', 'Cruz Islas');
+        $this->makeTeacher('Nubia', 'Rivas');
+
+        $grupos = new Spreadsheet;
+        $sheet = $grupos->getActiveSheet();
+        $sheet->setTitle('2A');
+        $sheet->fromArray([
+            ['Hora', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'],
+            ['10:00-12:00', 'Tecnología', 'Tecnología', 'Tecnología', 'Tecnología', 'Tecnología'],
+        ]);
+        $gruposPath = sys_get_temp_dir().DIRECTORY_SEPARATOR.'grupos-multi-taller.xlsx';
+        (new Xlsx($grupos))->save($gruposPath);
+
+        $docentes = new Spreadsheet;
+        $docentes->removeSheetByIndex(0);
+        $ray = $docentes->createSheet();
+        $ray->setTitle('Raymundo Cruz');
+        $ray->fromArray([
+            ['TALLER DE: Diseño Industrial', '', '', '', '', ''],
+            ['Hora', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'],
+            ['10:00-12:00', '2 A', '2 A', '2 A', '2 A', '2 A'],
+        ]);
+        $nubia = $docentes->createSheet();
+        $nubia->setTitle('Nubia Rivas');
+        $nubia->fromArray([
+            ['TALLER DE: Informática', '', '', '', '', ''],
+            ['Hora', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'],
+            ['10:00-12:00', '2 A', '2 A', '2 A', '2 A', '2 A'],
+        ]);
+        $docentesPath = sys_get_temp_dir().DIRECTORY_SEPARATOR.'docentes-multi-taller.xlsx';
+        (new Xlsx($docentes))->save($docentesPath);
+
+        $summary = app(ScheduleImportService::class)->import(
+            academicYearId: $year->id,
+            gruposPath: $gruposPath,
+            docentesPath: $docentesPath,
+            dryRun: true,
+        );
+
+        $groupConflicts = array_values(array_filter(
+            $summary->conflicts,
+            fn (array $c): bool => ($c['type'] ?? '') === 'group'
+        ));
+
+        $this->assertSame([], $groupConflicts);
+        $this->assertGreaterThanOrEqual(2, $summary->planned);
+        $this->assertTrue($summary->canApply);
+    }
+
+    public function test_parse_letter_block_ignores_aula_suffix(): void
+    {
+        $reader = app(\App\Services\Schedules\Excel\ScheduleWorkbookReader::class);
+
+        $this->assertSame(
+            ['grade' => '1', 'letters' => ['H']],
+            $reader->parseLetterBlock('1H Aula de Medios')
+        );
+        $this->assertSame(
+            ['grade' => '1', 'letters' => ['A', 'B', 'C']],
+            $reader->parseLetterBlock('1 ABC Aula de Medios')
+        );
+        $this->assertSame(
+            ['grade' => '2', 'letters' => ['H']],
+            $reader->parseLetterBlock('2H Taller')
+        );
+        $this->assertSame(
+            ['grade' => '1', 'letters' => ['A']],
+            $reader->parseLetterBlock('1° A')
+        );
+    }
+
+    public function test_mixed_workshop_sheet_maps_informatica_and_diseno(): void
+    {
+        $year = AcademicYear::factory()->create(['is_active' => true]);
+        $grade = GradeLevel::create(['name' => '1°']);
+        foreach (['A', 'B', 'C', 'H'] as $letter) {
+            ClassGroup::create([
+                'academic_year_id' => $year->id,
+                'grade_level_id' => $grade->id,
+                'name' => $letter,
+            ]);
+        }
+        $this->tecnologia();
+        $workshops = $this->seedWorkshops($year);
+        $this->makeTeacher('Nubia', 'Rivas');
+
+        $grupos = new Spreadsheet;
+        $g = $grupos->getActiveSheet();
+        $g->setTitle('1A');
+        $g->fromArray([
+            ['Hora', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'],
+            ['12:30-13:20', 'Ciencias', 'Ciencias', 'Ciencias', 'Ciencias', 'Ciencias'],
+        ]);
+        Subject::query()->firstOrCreate(['name' => 'Ciencias I (Biología)']);
+        // Alias ciencias by grade — SubjectMatcher needs Ciencias I for 1°
+        $gruposPath = sys_get_temp_dir().DIRECTORY_SEPARATOR.'grupos-nubia.xlsx';
+        (new Xlsx($grupos))->save($gruposPath);
+
+        $docentes = new Spreadsheet;
+        $docentes->removeSheetByIndex(0);
+        $sheet = $docentes->createSheet();
+        $sheet->setTitle('Nubia Rivas');
+        // Encabezado estilo captura: Informática 1A/B/C + Diseño 1H
+        $sheet->fromArray([
+            ['INFORMÁTICA', '1° A', '1° B', '1° C', '', ''],
+            ['DISEÑO INDUSTRIAL', '1° H', '2° H', '3° H', '', ''],
+            ['Hora', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'],
+            ['10:50-11:40', '1 ABC Aula de Medios', '1 ABC Aula de Medios', '', '', ''],
+            ['12:30-13:20', '1H Taller', '1H Aula de Medios', '1H Taller', '', ''],
+        ]);
+        $docentesPath = sys_get_temp_dir().DIRECTORY_SEPARATOR.'docentes-nubia.xlsx';
+        (new Xlsx($docentes))->save($docentesPath);
+
+        $summary = app(ScheduleImportService::class)->import(
+            academicYearId: $year->id,
+            gruposPath: $gruposPath,
+            docentesPath: $docentesPath,
+            dryRun: false,
+        );
+
+        $this->assertGreaterThan(0, $summary->created);
+
+        $disenoAt1230 = Schedule::query()
+            ->where('schedule_type', 'workshop')
+            ->where('workshop_id', $workshops['DISENO']->id)
+            ->where('day', 'Martes')
+            ->where('start_time', '12:30:00')
+            ->whereHas('schoolClass.classGroup', fn ($q) => $q->where('name', 'A'))
+            ->count();
+        $this->assertSame(0, $disenoAt1230, '1H Aula de Medios no debe crear Diseño en 1° A');
+
+        $disenoH = Schedule::query()
+            ->where('schedule_type', 'workshop')
+            ->where('workshop_id', $workshops['DISENO']->id)
+            ->where('day', 'Martes')
+            ->where('start_time', '12:30:00')
+            ->whereHas('schoolClass.classGroup', fn ($q) => $q->where('name', 'H'))
+            ->count();
+        $this->assertSame(1, $disenoH);
+
+        $infoA = Schedule::query()
+            ->where('schedule_type', 'workshop')
+            ->where('workshop_id', $workshops['INFORMATICA']->id)
+            ->where('day', 'Martes')
+            ->where('start_time', '10:50:00')
+            ->whereHas('schoolClass.classGroup', fn ($q) => $q->where('name', 'A'))
+            ->count();
+        $this->assertSame(1, $infoA);
+    }
+
+    public function test_dry_run_allows_teacher_workshop_desdoble_def(): void
+    {
+        $year = AcademicYear::factory()->create(['is_active' => true]);
+        $grade = GradeLevel::create(['name' => '2°']);
+        foreach (['D', 'E', 'F'] as $letter) {
+            ClassGroup::create([
+                'academic_year_id' => $year->id,
+                'grade_level_id' => $grade->id,
+                'name' => $letter,
+            ]);
+        }
+        $this->tecnologia();
+        $this->seedWorkshops($year);
+        $this->makeTeacher('Raymundo', 'Cruz Islas');
+
+        $grupos = new Spreadsheet;
+        $sheet = $grupos->getActiveSheet();
+        $sheet->setTitle('2D');
+        $sheet->fromArray([
+            ['Hora', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'],
+            ['07:00-07:50', 'Tecnología', 'Tecnología', 'Tecnología', 'Tecnología', 'Tecnología'],
+        ]);
+        $gruposPath = sys_get_temp_dir().DIRECTORY_SEPARATOR.'grupos-def.xlsx';
+        (new Xlsx($grupos))->save($gruposPath);
+
+        $docentes = new Spreadsheet;
+        $doc = $docentes->getActiveSheet();
+        $doc->setTitle('Raymundo Cruz');
+        $doc->fromArray([
+            ['TALLER DE: Diseño Industrial', '', '', '', '', ''],
+            ['Hora', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'],
+            ['10:00-12:00', '2 DEF', '2 DEF', '2 DEF', '2 DEF', '2 DEF'],
+        ]);
+        $docentesPath = sys_get_temp_dir().DIRECTORY_SEPARATOR.'docentes-def.xlsx';
+        (new Xlsx($docentes))->save($docentesPath);
+
+        $summary = app(ScheduleImportService::class)->import(
+            academicYearId: $year->id,
+            gruposPath: $gruposPath,
+            docentesPath: $docentesPath,
+            dryRun: true,
+        );
+
+        $teacherConflicts = array_values(array_filter(
+            $summary->conflicts,
+            fn (array $c): bool => ($c['type'] ?? '') === 'teacher'
+        ));
+
+        $this->assertSame([], $teacherConflicts);
+        $this->assertGreaterThanOrEqual(3, $summary->planned);
+        $this->assertTrue($summary->canApply);
+    }
+
     public function test_dry_run_against_listas_excel_26_27(): void
     {
         $root = dirname(base_path());
@@ -553,7 +832,7 @@ class ScheduleImportTest extends TestCase
         return $map;
     }
 
-    private function makeTeacher(string $first, string $last): Teacher
+    private function makeTeacher(string $first, string $last, string $status = 'active'): Teacher
     {
         $profile = Profile::create([
             'national_id' => strtoupper(fake()->unique()->bothify('????######H?????##')),
@@ -562,7 +841,7 @@ class ScheduleImportTest extends TestCase
             'gender' => 'O',
         ]);
 
-        return Teacher::create(['profile_id' => $profile->id, 'status' => 'active']);
+        return Teacher::create(['profile_id' => $profile->id, 'status' => $status]);
     }
 
     private function userWithImportPermission(): User

@@ -2,7 +2,9 @@
 
 namespace App\Http\Requests\Schedules;
 
+use App\Enums\TeacherStatus;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 class ImportSchedulesRequest extends FormRequest
 {
@@ -21,10 +23,15 @@ class ImportSchedulesRequest extends FormRequest
             'grupos' => ['required', 'file', 'mimes:xlsx', 'max:51200'],
             'docentes' => ['nullable', 'file', 'mimes:xlsx', 'max:51200'],
             'dry_run' => ['sometimes', 'boolean'],
+            'confirm_overwrite' => ['sometimes', 'boolean'],
             'subject_map' => ['sometimes', 'array'],
             'subject_map.*' => ['nullable', 'integer', 'exists:subjects,id'],
             'teacher_map' => ['sometimes', 'array'],
-            'teacher_map.*' => ['nullable', 'integer', 'exists:teachers,id'],
+            'teacher_map.*' => [
+                'nullable',
+                'integer',
+                Rule::exists('teachers', 'id')->where('status', TeacherStatus::ACTIVE->value),
+            ],
         ];
     }
 
@@ -66,6 +73,13 @@ class ImportSchedulesRequest extends FormRequest
         ];
         if ($this->has('dry_run')) {
             $merge['dry_run'] = filter_var($this->input('dry_run'), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? true;
+        }
+        if ($this->has('confirm_overwrite')) {
+            $merge['confirm_overwrite'] = filter_var(
+                $this->input('confirm_overwrite'),
+                FILTER_VALIDATE_BOOLEAN,
+                FILTER_NULL_ON_FAILURE
+            ) ?? false;
         }
         $this->merge($merge);
     }

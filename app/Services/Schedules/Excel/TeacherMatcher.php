@@ -3,6 +3,7 @@
 namespace App\Services\Schedules\Excel;
 
 use App\Enums\AdmissionWorkshop;
+use App\Enums\TeacherStatus;
 use App\Models\Teacher;
 use Illuminate\Support\Collection;
 
@@ -67,12 +68,16 @@ class TeacherMatcher
 
                 return null;
             }
+            // Solo docentes activos: un mapa a baja no asigna.
             $teacher = $this->teachers()->firstWhere('id', $mappedId);
             if ($teacher) {
                 $this->resolution->recordMatched($label, $teacher->id, $this->displayName($teacher));
 
                 return $teacher;
             }
+            $this->resolution->recordUnmatched($label);
+
+            return null;
         }
 
         $needle = AdmissionWorkshop::normalize($label);
@@ -135,7 +140,12 @@ class TeacherMatcher
      */
     private function teachers(): Collection
     {
-        return $this->teachers ??= Teacher::query()->with('profile')->orderBy('id')->get();
+        // Bajas / inactivos no compiten: evita ambiguos "mismo nombre" con quien ya no da clase.
+        return $this->teachers ??= Teacher::query()
+            ->with('profile')
+            ->where('status', TeacherStatus::ACTIVE)
+            ->orderBy('id')
+            ->get();
     }
 
     private function rank(string $needle, Teacher $teacher): ?int

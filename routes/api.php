@@ -31,6 +31,7 @@ use App\Http\Controllers\Nfc\NfcReaderSlotController;
 use App\Http\Controllers\NotificationController;
 use App\Http\Controllers\Schedules\ScheduleController;
 use App\Http\Controllers\Schedules\ScheduleImportController;
+use App\Http\Controllers\Schedules\SubjectController;
 // enums
 use App\Http\Controllers\School\AcademicYearController;
 use App\Http\Controllers\School\ReEnrollmentApplicationController;
@@ -106,7 +107,17 @@ Route::group(['middleware' => ['auth:sanctum', 'verified']], function () {
     Route::post('/record', [AttendanceController::class, 'recordAttendance']);
     Route::post('/record-batch', [AttendanceController::class, 'recordAttendanceBatch']);
     Route::get('/schedules', [ScheduleController::class, 'index']);
+    Route::get('/schedules/edit-options', [ScheduleController::class, 'editOptions']);
+    Route::post('/schedules', [ScheduleController::class, 'store']);
+    Route::patch('/schedules/{schedule}', [ScheduleController::class, 'update']);
+    Route::delete('/schedules/{schedule}', [ScheduleController::class, 'destroy']);
+    Route::post('/schedules/publish', [ScheduleController::class, 'publish']);
     Route::post('/schedules/import', [ScheduleImportController::class, 'store']);
+
+    Route::get('/subjects', [SubjectController::class, 'index']);
+    Route::post('/subjects', [SubjectController::class, 'store']);
+    Route::patch('/subjects/{subject}', [SubjectController::class, 'update']);
+    Route::delete('/subjects/{subject}', [SubjectController::class, 'destroy']);
 });
 
 /**

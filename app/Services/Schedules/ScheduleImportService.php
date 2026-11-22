@@ -3,6 +3,7 @@
 namespace App\Services\Schedules;
 
 use App\Exceptions\ScheduleImportBlockedException;
+use App\Enums\TeacherStatus;
 use App\Models\AcademicYear;
 use App\Models\Schedule;
 use App\Models\Subject;
@@ -26,6 +27,7 @@ class ScheduleImportService
     public function __construct(
         private readonly NotificationDispatchService $notifications,
         private readonly ScheduleConflictDetector $conflicts,
+        private readonly ScheduleWorkloadAnalyzer $workload,
     ) {}
 
     /**
@@ -40,11 +42,25 @@ class ScheduleImportService
         ?User $importedBy = null,
         array $subjectMap = [],
         array $teacherMap = [],
+        bool $confirmOverwrite = false,
     ): ScheduleImportSummary {
         $year = AcademicYear::findOrFail($academicYearId);
         $tecnologia = Subject::query()->where('code', 'TECNOLOGIA')->first();
         if (! $tecnologia) {
             throw new RuntimeException('Falta la materia Tecnología (code=TECNOLOGIA).');
+        }
+
+        $hasPublished = Schedule::query()
+            ->where(function ($q) {
+                $q->where('status', 'published')->orWhereNull('status');
+            })
+            ->whereHas('schoolClass.classGroup', fn ($q) => $q->where('academic_year_id', $year->id))
+            ->exists();
+
+        if (! $dryRun && $hasPublished && ! $confirmOverwrite) {
+            throw new RuntimeException(
+                'Este ciclo ya tiene horarios publicados. Confirma el reimport para continuar (no se borrará asistencia).'
+            );
         }
 
         $reader = new ScheduleWorkbookReader;
@@ -63,6 +79,7 @@ class ScheduleImportService
             $subjects,
             $teachers,
             $dryRun,
+            $hasPublished,
         ): ScheduleImportSummary {
             $planned = [];
 
@@ -75,6 +92,7 @@ class ScheduleImportService
             }
 
             $conflicts = $this->conflicts->detect($planned, $year);
+            $workloadWarnings = $this->workload->warnings($planned);
             $canApply = ! $subjects->hasUnresolved() && ! $teachers->hasUnresolved() && $conflicts === [];
 
             if (! $dryRun && ! $canApply) {
@@ -89,6 +107,8 @@ class ScheduleImportService
                         teachers: $teachers,
                         conflicts: $conflicts,
                         canApply: false,
+                        workloadWarnings: $workloadWarnings,
+                        hasPublishedSchedules: $hasPublished,
                     )
                 );
             }
@@ -118,6 +138,8 @@ class ScheduleImportService
                 teachers: $teachers,
                 conflicts: $conflicts,
                 canApply: $canApply,
+                workloadWarnings: $workloadWarnings,
+                hasPublishedSchedules: $hasPublished,
             );
         };
 
@@ -185,7 +207,7 @@ class ScheduleImportService
         }
 
         try {
-            Schedule::create($row);
+            Schedule::create(array_merge($row, ['status' => 'published']));
         } catch (UniqueConstraintViolationException) {
             return 'skipped';
         }
@@ -196,6 +218,7 @@ class ScheduleImportService
     /**
      * @param  list<array<string, mixed>>  $planned
      * @param  list<array{type: string, day: string, start_time: string, end_time: string, label: string}>  $conflicts
+     * @param  list<array{school_class_id: int, subject: string, group: string, expected: int, actual: int, label: string}>  $workloadWarnings
      */
     private function makeSummary(
         bool $dryRun,
@@ -207,6 +230,8 @@ class ScheduleImportService
         TeacherMatcher $teachers,
         array $conflicts,
         bool $canApply,
+        array $workloadWarnings = [],
+        bool $hasPublishedSchedules = false,
     ): ScheduleImportSummary {
         return new ScheduleImportSummary(
             dryRun: $dryRun,
@@ -227,6 +252,9 @@ class ScheduleImportService
                 'unmatched' => [],
             ],
             catalog: $this->catalog(),
+            workloadWarnings: $workloadWarnings,
+            hasPublishedSchedules: $hasPublishedSchedules,
+            requiresOverwriteConfirm: $hasPublishedSchedules,
         );
     }
 
@@ -260,6 +288,7 @@ class ScheduleImportService
                 ->all(),
             'teachers' => Teacher::query()
                 ->with('profile')
+                ->where('status', TeacherStatus::ACTIVE)
                 ->orderBy('id')
                 ->get()
                 ->map(fn (Teacher $teacher) => [

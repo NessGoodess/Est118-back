@@ -14,6 +14,7 @@ final class ScheduleImportSummary
      * @param  array{matched: list<array<string, mixed>>, ambiguous: list<array<string, mixed>>, unmatched: list<array<string, mixed>>}  $teachers
      * @param  array{matched: list<array<string, mixed>>, unmatched: list<array<string, mixed>>}  $workshops
      * @param  array{subjects: list<array{id: int, name: string}>, teachers: list<array{id: int, name: string}>}  $catalog
+     * @param  list<array{school_class_id: int, subject: string, group: string, expected: int, actual: int, label: string}>  $workloadWarnings
      */
     public function __construct(
         public readonly bool $dryRun,
@@ -31,6 +32,9 @@ final class ScheduleImportSummary
         public readonly array $teachers = ['matched' => [], 'ambiguous' => [], 'unmatched' => []],
         public readonly array $workshops = ['matched' => [], 'unmatched' => []],
         public readonly array $catalog = ['subjects' => [], 'teachers' => []],
+        public readonly array $workloadWarnings = [],
+        public readonly bool $hasPublishedSchedules = false,
+        public readonly bool $requiresOverwriteConfirm = false,
     ) {}
 
     /**
@@ -50,10 +54,13 @@ final class ScheduleImportSummary
             'teachers_assigned' => $this->teachersAssigned,
             'can_apply' => $this->canApply,
             'conflicts' => $this->conflicts,
+            'workload_warnings' => $this->workloadWarnings,
             'subjects' => $this->subjects,
             'teachers' => $this->teachers,
             'workshops' => $this->workshops,
             'catalog' => $this->catalog,
+            'has_published_schedules' => $this->hasPublishedSchedules,
+            'requires_overwrite_confirm' => $this->requiresOverwriteConfirm,
         ];
     }
 }

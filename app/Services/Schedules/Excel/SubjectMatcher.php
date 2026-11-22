@@ -81,14 +81,19 @@ class SubjectMatcher
         $exact = [];
         $contains = [];
         foreach ($this->subjects as $subject) {
-            $name = AdmissionWorkshop::normalize($subject->name);
-            if ($name === '') {
+            $names = $this->normalizedNames($subject);
+            if ($names === []) {
                 continue;
             }
-            if ($name === $normalized) {
+            if (in_array($normalized, $names, true)) {
                 $exact[] = $subject;
-            } elseif (strlen($normalized) >= 4 && (str_contains($normalized, $name) || str_contains($name, $normalized))) {
-                $contains[] = $subject;
+                continue;
+            }
+            foreach ($names as $name) {
+                if (strlen($normalized) >= 4 && (str_contains($normalized, $name) || str_contains($name, $normalized))) {
+                    $contains[] = $subject;
+                    break;
+                }
             }
         }
 
@@ -175,5 +180,25 @@ class SubjectMatcher
             fn (Subject $subject) => ['id' => $subject->id, 'name' => $subject->name],
             $subjects
         );
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function normalizedNames(Subject $subject): array
+    {
+        $names = [];
+        $primary = AdmissionWorkshop::normalize($subject->name);
+        if ($primary !== '') {
+            $names[] = $primary;
+        }
+        foreach ($subject->aliases ?? [] as $alias) {
+            $normalized = AdmissionWorkshop::normalize((string) $alias);
+            if ($normalized !== '') {
+                $names[] = $normalized;
+            }
+        }
+
+        return array_values(array_unique($names));
     }
 }

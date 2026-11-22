@@ -9,7 +9,11 @@ class SchedulePolicy
 {
     public function viewAny(User $user): bool
     {
-        return $user->can('view attendance');
+        return $user->can('view attendance')
+            || $user->can('view own schedules')
+            || $user->can('view group schedules')
+            || $user->can('view all schedules')
+            || $user->can('import schedules');
     }
 
     public function view(User $user, Schedule $schedule): bool
@@ -33,12 +37,17 @@ class SchedulePolicy
 
     public function update(User $user, Schedule $schedule): bool
     {
-        return $this->view($user, $schedule);
+        return $user->can('view all schedules') || $user->can('import schedules');
     }
 
     public function delete(User $user, Schedule $schedule): bool
     {
-        return $user->can('view all schedules');
+        return $user->can('view all schedules') || $user->can('import schedules');
+    }
+
+    public function publish(User $user): bool
+    {
+        return $user->can('view all schedules') || $user->can('import schedules');
     }
 
     public function restore(User $user, Schedule $schedule): bool

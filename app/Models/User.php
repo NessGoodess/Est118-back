@@ -130,10 +130,7 @@ class User extends Authenticatable
             return false;
         }
 
-        $schedule->loadMissing('schoolClass');
-
-        return (int) $schedule->teacher_id === $teacherId
-            || (int) ($schedule->schoolClass?->teacher_id ?? 0) === $teacherId;
+        return (int) $schedule->teacher_id === $teacherId;
     }
 
     public function cardDesigns(): HasMany

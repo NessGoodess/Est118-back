@@ -48,20 +48,28 @@ class TeacherScheduleParser
             }
 
             $teacher = $this->teachers->match($sheet->getTitle());
-            $workshop = $this->detectWorkshop($sheet);
-            if (! $workshop) {
+            $sheetWorkshops = $this->detectWorkshopsOnSheet($sheet);
+            if ($sheetWorkshops === []) {
                 continue;
             }
 
             $title = trim($sheet->getTitle());
-            $this->workshopSheets[] = $title.' → '.$workshop->name;
-            $this->workshopMatches[] = [
-                'excel' => $title,
-                'id' => $workshop->id,
-                'name' => $workshop->name,
-            ];
+            $headerMap = $this->buildHeaderWorkshopMap($sheet, $sheetWorkshops);
+            $defaultWorkshop = $sheetWorkshops[0];
 
-            $classroom = $this->matchClassroom($workshop);
+            $labels = array_map(
+                fn (Workshop $w) => $w->name,
+                $sheetWorkshops
+            );
+            $this->workshopSheets[] = $title.' → '.implode(' + ', $labels);
+            foreach ($sheetWorkshops as $workshop) {
+                $this->workshopMatches[] = [
+                    'excel' => $title,
+                    'id' => $workshop->id,
+                    'name' => $workshop->name,
+                ];
+            }
+
             foreach ($this->reader->readGrid($sheet) as $cell) {
                 $letters = $this->reader->parseLetterBlock($cell['value']);
                 if ($letters === null) {
@@ -69,6 +77,14 @@ class TeacherScheduleParser
                 }
 
                 foreach ($letters['letters'] as $letter) {
+                    $workshop = $this->resolveWorkshopForCell(
+                        (string) $cell['value'],
+                        $letters['grade'],
+                        $letter,
+                        $headerMap,
+                        $sheetWorkshops,
+                        $defaultWorkshop,
+                    );
                     $group = $this->findGroup($year, $letter, $letters['grade']);
                     if (! $group) {
                         continue;
@@ -81,6 +97,8 @@ class TeacherScheduleParser
                         ],
                         ['teacher_id' => null]
                     );
+
+                    $classroom = $this->matchClassroomForCell((string) $cell['value'], $workshop);
 
                     $rows[] = [
                         'school_class_id' => $schoolClass->id,
@@ -110,7 +128,8 @@ class TeacherScheduleParser
             if ($this->teachers->isIgnoredTitle($sheet->getTitle())) {
                 continue;
             }
-            if ($this->detectWorkshop($sheet)) {
+            // Hojas con taller (aunque mixtas) no asignan materias regulares desde la grilla de letras.
+            if ($this->detectWorkshopsOnSheet($sheet) !== []) {
                 continue;
             }
             $teacher = $this->teachers->match($sheet->getTitle());
@@ -173,7 +192,9 @@ class TeacherScheduleParser
                         $schedule->save();
                         $this->teachersAssigned++;
                     }
-                    if ($schedule->schoolClass && $schedule->schoolClass->teacher_id === null) {
+                    // Titular de la materia = school_classes.teacher_id (Fase 3).
+                    if ($schedule->schoolClass
+                        && (int) $schedule->schoolClass->teacher_id !== (int) $teacher->id) {
                         $schedule->schoolClass->teacher_id = $teacher->id;
                         $schedule->schoolClass->save();
                     }
@@ -182,17 +203,139 @@ class TeacherScheduleParser
         }
     }
 
-    private function detectWorkshop(Worksheet $sheet): ?Workshop
+    /**
+     * @return list<Workshop>
+     */
+    private function detectWorkshopsOnSheet(Worksheet $sheet): array
     {
         $haystack = $sheet->getTitle();
-        for ($row = 1; $row <= 20; $row++) {
+        for ($row = 1; $row <= 25; $row++) {
             for ($col = 1; $col <= ScheduleWorkbookReader::GRID_MAX_COL; $col++) {
                 $haystack .= ' '.$this->reader->cell($sheet, $col, $row);
             }
         }
         $normalized = AdmissionWorkshop::normalize($haystack);
+        $found = [];
+        $seen = [];
 
         foreach ($this->workshops as $workshop) {
+            $name = AdmissionWorkshop::normalize($workshop->name);
+            $hit = ($name !== '' && str_contains($normalized, $name))
+                || ($workshop->code && str_contains($normalized, AdmissionWorkshop::normalize($workshop->code)));
+            if (! $hit) {
+                $enum = AdmissionWorkshop::fromName($workshop->name);
+                $hit = $enum && str_contains($normalized, AdmissionWorkshop::normalize($enum->value));
+            }
+            if ($hit && ! isset($seen[$workshop->id])) {
+                $seen[$workshop->id] = true;
+                $found[] = $workshop;
+            }
+        }
+
+        return $found;
+    }
+
+    /**
+     * Mapa grado|letra → taller según la tabla del encabezado (Informática 1A/B/C, Diseño 1H…).
+     *
+     * @param  list<Workshop>  $sheetWorkshops
+     * @return array<string, Workshop>
+     */
+    private function buildHeaderWorkshopMap(Worksheet $sheet, array $sheetWorkshops): array
+    {
+        if (count($sheetWorkshops) <= 1) {
+            return [];
+        }
+
+        $map = [];
+        for ($row = 1; $row <= 25; $row++) {
+            $rowWorkshops = [];
+            $rowBlocks = [];
+            for ($col = 1; $col <= ScheduleWorkbookReader::GRID_MAX_COL; $col++) {
+                $value = $this->reader->cell($sheet, $col, $row);
+                if ($value === '') {
+                    continue;
+                }
+                $workshop = $this->matchWorkshopInText($value, $sheetWorkshops);
+                if ($workshop) {
+                    $rowWorkshops[] = $workshop;
+                }
+                $block = $this->reader->parseLetterBlock($value);
+                if ($block) {
+                    $rowBlocks[] = $block;
+                }
+            }
+            if ($rowWorkshops === [] || $rowBlocks === []) {
+                continue;
+            }
+            // Una fila típica: INFORMÁTICA | 1° A | 1° B | 1° C
+            $workshop = $rowWorkshops[0];
+            foreach ($rowBlocks as $block) {
+                foreach ($block['letters'] as $letter) {
+                    $map[$block['grade'].'|'.$letter] = $workshop;
+                }
+            }
+        }
+
+        return $map;
+    }
+
+    /**
+     * @param  array<string, Workshop>  $headerMap
+     * @param  list<Workshop>  $sheetWorkshops
+     */
+    private function resolveWorkshopForCell(
+        string $cellValue,
+        string $grade,
+        string $letter,
+        array $headerMap,
+        array $sheetWorkshops,
+        Workshop $default,
+    ): Workshop {
+        $key = $grade.'|'.$letter;
+        if (isset($headerMap[$key])) {
+            return $headerMap[$key];
+        }
+
+        if (count($sheetWorkshops) === 1) {
+            return $sheetWorkshops[0];
+        }
+
+        $norm = AdmissionWorkshop::normalize($cellValue);
+        $hasTaller = str_contains($norm, 'taller');
+        $hasMedios = str_contains($norm, 'medios') || str_contains($norm, 'aulademedios');
+
+        // «Taller» sin «medios» → preferir Diseño; «Aula de Medios» → Informática.
+        if ($hasTaller && ! $hasMedios) {
+            foreach ($sheetWorkshops as $workshop) {
+                if (str_contains(AdmissionWorkshop::normalize($workshop->name), 'diseno')) {
+                    return $workshop;
+                }
+            }
+        }
+        if ($hasMedios) {
+            foreach ($sheetWorkshops as $workshop) {
+                $n = AdmissionWorkshop::normalize($workshop->name);
+                if (str_contains($n, 'informat') || str_contains($n, 'medio')) {
+                    return $workshop;
+                }
+            }
+        }
+
+        return $default;
+    }
+
+    /**
+     * @param  list<Workshop>  $sheetWorkshops
+     */
+    private function matchWorkshopInText(string $value, array $sheetWorkshops): ?Workshop
+    {
+        $normalized = AdmissionWorkshop::normalize($value);
+        if ($normalized === '' || strlen($normalized) < 4) {
+            return null;
+        }
+
+        foreach ($sheetWorkshops as $workshop) {
             $name = AdmissionWorkshop::normalize($workshop->name);
             if ($name !== '' && str_contains($normalized, $name)) {
                 return $workshop;
@@ -202,11 +345,32 @@ class TeacherScheduleParser
             }
         }
 
-        $enum = AdmissionWorkshop::fromName($haystack);
+        return null;
+    }
 
-        return $enum
-            ? $this->workshops->firstWhere('code', $enum->code())
-            : null;
+    private function matchClassroomForCell(string $cellValue, Workshop $workshop): ?Classroom
+    {
+        $norm = AdmissionWorkshop::normalize($cellValue);
+        if (str_contains($norm, 'medios') || str_contains($norm, 'aulademedios')) {
+            $medios = Classroom::query()->get()->first(function (Classroom $room) {
+                $n = AdmissionWorkshop::normalize($room->name);
+
+                return str_contains($n, 'medios') || str_contains($n, 'media');
+            });
+            if ($medios) {
+                return $medios;
+            }
+        }
+        if (str_contains($norm, 'dibujo')) {
+            $dibujo = Classroom::query()->get()->first(function (Classroom $room) {
+                return str_contains(AdmissionWorkshop::normalize($room->name), 'dibujo');
+            });
+            if ($dibujo) {
+                return $dibujo;
+            }
+        }
+
+        return $this->matchClassroom($workshop);
     }
 
     private function matchClassroom(Workshop $workshop): ?Classroom

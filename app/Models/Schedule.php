@@ -21,7 +21,18 @@ class Schedule extends Model
         'start_time',
         'end_time',
         'schedule_type',
+        'status',
     ];
+
+    public function isPublished(): bool
+    {
+        return ($this->status ?? 'published') === 'published';
+    }
+
+    public function isDraft(): bool
+    {
+        return ($this->status ?? 'published') === 'draft';
+    }
 
     /**
      * Get the schoolClass that owns the Schedules

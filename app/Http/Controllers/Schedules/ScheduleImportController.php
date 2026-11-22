@@ -45,6 +45,7 @@ class ScheduleImportController extends Controller
                 importedBy: $request->user(),
                 subjectMap: $request->subjectMap(),
                 teacherMap: $request->teacherMap(),
+                confirmOverwrite: $request->boolean('confirm_overwrite'),
             );
         } catch (ScheduleImportBlockedException $e) {
             return response()->json([

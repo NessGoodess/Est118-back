@@ -12,7 +12,7 @@ class ScheduleConflictDetector
      * @param  list<array<string, mixed>>  $planned
      * @return list<array{type: string, day: string, start_time: string, end_time: string, label: string}>
      */
-    public function detect(array $planned, AcademicYear $year): array
+    public function detect(array $planned, AcademicYear $year, ?int $ignoreScheduleId = null): array
     {
         $classIds = collect($planned)->pluck('school_class_id')->filter()->unique()->all();
         $classes = SchoolClass::query()
@@ -41,6 +41,7 @@ class ScheduleConflictDetector
         $existing = Schedule::query()
             ->with(['schoolClass.subject:id,name', 'schoolClass.classGroup.gradeLevel', 'teacher.profile'])
             ->whereHas('schoolClass.classGroup', fn ($query) => $query->where('academic_year_id', $year->id))
+            ->when($ignoreScheduleId, fn ($query) => $query->where('id', '!=', $ignoreScheduleId))
             ->get();
 
         foreach ($planned as $row) {
@@ -107,7 +108,7 @@ class ScheduleConflictDetector
 
         $leftGroupId = $leftClass?->class_group_id;
         $rightGroupId = $rightClass?->class_group_id;
-        if ($leftGroupId && $leftGroupId === $rightGroupId) {
+        if ($leftGroupId && $leftGroupId === $rightGroupId && ! $this->isGroupDesdoble($left, $right)) {
             return [
                 'type' => 'group',
                 'day' => $day,
@@ -119,7 +120,7 @@ class ScheduleConflictDetector
 
         $leftTeacher = $left['teacher_id'] ?? $leftClass?->teacher_id;
         $rightTeacher = $right['teacher_id'] ?? $rightClass?->teacher_id;
-        if ($leftTeacher && (int) $leftTeacher === (int) $rightTeacher) {
+        if ($leftTeacher && (int) $leftTeacher === (int) $rightTeacher && ! $this->isTeacherWorkshopDesdoble($left, $right)) {
             return [
                 'type' => 'teacher',
                 'day' => $day,
@@ -131,7 +132,12 @@ class ScheduleConflictDetector
 
         $leftRoom = $left['classroom_id'] ?? null;
         $rightRoom = $right['classroom_id'] ?? null;
-        if ($leftRoom && (int) $leftRoom === (int) $rightRoom) {
+        if (
+            $leftRoom
+            && (int) $leftRoom === (int) $rightRoom
+            && ! $this->hasWorkshop($left)
+            && ! $this->hasWorkshop($right)
+        ) {
             return [
                 'type' => 'classroom',
                 'day' => $day,
@@ -166,6 +172,32 @@ class ScheduleConflictDetector
             && $workshopMatch
             && $schedule->day === $row['day']
             && $this->normalizeTime((string) $schedule->start_time) === (string) $row['start_time'];
+    }
+
+    /**
+     * @param  array<string, mixed>  $left
+     * @param  array<string, mixed>  $right
+     */
+    private function isGroupDesdoble(array $left, array $right): bool
+    {
+        return $this->hasWorkshop($left) && $this->hasWorkshop($right);
+    }
+
+    /**
+     * @param  array<string, mixed>  $left
+     * @param  array<string, mixed>  $right
+     */
+    private function isTeacherWorkshopDesdoble(array $left, array $right): bool
+    {
+        return $this->hasWorkshop($left) && $this->hasWorkshop($right);
+    }
+
+    /**
+     * @param  array<string, mixed>  $row
+     */
+    private function hasWorkshop(array $row): bool
+    {
+        return ($row['workshop_id'] ?? null) !== null;
     }
 
     private function overlaps(string $aStart, string $aEnd, string $bStart, string $bEnd): bool

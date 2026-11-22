@@ -3,6 +3,7 @@
 namespace App\Services\Teachers;
 
 use App\Models\AcademicYear;
+use App\Models\Schedule;
 use App\Models\SchoolClass;
 use App\Models\Teacher;
 use Illuminate\Database\Eloquent\Collection;
@@ -28,7 +29,8 @@ class TeacherClassService
     }
 
     /**
-     * Assigns or clears teacher_id only on classes of the active year.
+     * Assigns or clears teacher_id on classes of the active year and syncs
+     * regular schedule slots (workshops keep their own schedules.teacher_id).
      *
      * @param  array<int, int>  $classIds
      */
@@ -53,15 +55,29 @@ class TeacherClassService
             throw new RuntimeException('Hay clases que no pertenecen al ciclo activo.');
         }
 
-        SchoolClass::query()
+        $removed = SchoolClass::query()
             ->where('teacher_id', $teacher->id)
             ->whereIn('id', $yearClassIds)
             ->whereNotIn('id', $requested)
-            ->update(['teacher_id' => null]);
+            ->pluck('id');
+
+        if ($removed->isNotEmpty()) {
+            SchoolClass::query()->whereIn('id', $removed)->update(['teacher_id' => null]);
+            Schedule::query()
+                ->whereIn('school_class_id', $removed)
+                ->where('schedule_type', 'regular')
+                ->where('teacher_id', $teacher->id)
+                ->update(['teacher_id' => null]);
+        }
 
         if ($requested->isNotEmpty()) {
             SchoolClass::query()
                 ->whereIn('id', $requested)
+                ->update(['teacher_id' => $teacher->id]);
+
+            Schedule::query()
+                ->whereIn('school_class_id', $requested)
+                ->where('schedule_type', 'regular')
                 ->update(['teacher_id' => $teacher->id]);
         }
 

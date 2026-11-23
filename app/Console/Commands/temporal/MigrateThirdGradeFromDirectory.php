@@ -6,16 +6,16 @@ use App\Models\AcademicYear;
 use Illuminate\Console\Command;
 
 /**
- * Load 3° tutors and address from the third-grade directory.
+ * Compare 3° directory Excel with the database; optionally add missing secondary tutors.
  */
 class MigrateThirdGradeFromDirectory extends Command
 {
     protected $signature = 'admissions:migrate-third-directory
                             {--file= : Ruta al Excel (default: storage/app/temp/listasExcel/DIRECTORIO TERCER GRADO 2026-2027.xlsx)}
                             {--year= : ID del ciclo 2026-2027}
-                            {--write : Aplica los cambios. Sin esta opción solo compara e imprime}';
+                            {--write : Solo agrega tutores secundarios faltantes. Sin esta opción solo compara e imprime}';
 
-    protected $description = 'Pasa a 3° el domicilio y el tutor principal del directorio (match por CURP del alumno). No toca al secundario: lo lista al final para comparar a mano. Deja pendiente al tutor principal ya ligado en 1° o 2°.';
+    protected $description = 'Compara tutor principal y domicilio de 3° con el Excel. Lista pendientes de 1°/2°. Agrega secundarios solo si el alumno no tiene. Al final compara principales sin CURP.';
 
     public function __construct(
         private readonly MigrateThirdGradeFromDirectoryService $service
@@ -43,96 +43,71 @@ class MigrateThirdGradeFromDirectory extends Command
 
         $write = (bool) $this->option('write');
         $this->info($write
-            ? 'Aplicando domicilio y tutor principal de 3° desde el Excel…'
-            : 'Comparación. Nada se escribe. Usa --write para aplicar.');
-        $this->comment('El domicilio se guarda como viene en cada celda. El Excel no trae código postal ni estado: al crear uno nuevo se usa C.P. 00000 y estado Oaxaca.');
-        $this->comment('El tutor secundario no se modifica. Si el principal no trae CURP, no se agrega. Esas listas quedan al final.');
+            ? 'Comparando y agregando solo secundarios faltantes…'
+            : 'Comparación. Nada se escribe. Usa --write para agregar secundarios faltantes.');
+        $this->comment('Tutor principal y domicilio: solo se comparan (coinciden / no coinciden).');
+        $this->comment('Pendientes ligados a 1° o 2°: solo se listan.');
+        $this->comment('Secundarios: si ya tiene, no se toca; si no tiene y el Excel trae uno, se agrega con --write.');
 
         $summary = $write
             ? $this->service->apply($path, $yearId)
             : $this->service->preview($path, $yearId);
 
+        $primary = $summary['primary_compare'];
+        $address = $summary['address_compare'];
+        $review = $summary['secondary_review'];
+        $primaryOk = count(array_filter($primary, fn (array $row) => $row['match'] === 'coinciden'));
+        $addressOk = count(array_filter($address, fn (array $row) => $row['match'] === 'coinciden'));
+        $already = count(array_filter($review, fn (array $row) => $row['situation'] === 'ya tiene'));
+        $toAdd = count(array_filter($review, fn (array $row) => in_array($row['situation'], ['se agregaría', 'agregado'], true)));
+        $others = count(array_filter($review, fn (array $row) => ($row['other_tutors'] ?? '—') !== '—'));
+
         $this->newLine();
         $this->info('Ciclo '.$summary['academic_year_label'].' | hoja '.$summary['sheet']);
-        $complete = count(array_filter($summary['plans'], fn (array $row) => ($row['completeness'] ?? '') === 'completo'));
-        $review = $summary['secondary_review'];
-        $already = count(array_filter($review, fn (array $row) => str_starts_with($row['situation'], 'ya tiene')));
-        $missing = count(array_filter($review, fn (array $row) => $row['situation'] === 'no tiene'));
-
         $this->table(
             ['Concepto', 'Cantidad'],
             [
                 ['Filas en Excel', $summary['excel_rows']],
                 ['Inscritos activos 3°', $summary['db_students']],
-                [$write ? 'Aplicados' : 'Se aplicarían', $write ? $summary['applied'] : count($summary['plans'])],
-                ['  → Excel completo', $complete],
-                ['  → Excel parcial', count($summary['plans']) - $complete],
-                ['Secundarios a comparar', count($review)],
-                ['  → ya tiene en la base', $already],
-                ['  → no tiene en la base', $missing],
-                ['Pendientes (tutor principal de 1° o 2°)', count($summary['pending_lower'])],
-                ['Tutor principal sin CURP (no se agrega)', count($summary['missing_tutor_curp'])],
+                ['Principal: coinciden', $primaryOk],
+                ['Principal: no coinciden', count($primary) - $primaryOk],
+                ['Domicilio: coinciden', $addressOk],
+                ['Domicilio: no coinciden', count($address) - $addressOk],
+                ['Secundarios ya tiene', $already],
+                [$write ? 'Secundarios agregados' : 'Secundarios se agregarían', $write ? $summary['applied'] : $toAdd],
+                ['Con otros tutores (ni principal ni secundario)', $others],
+                ['Pendientes (ligado a 1° o 2°)', count($summary['pending_lower'])],
+                ['Principal sin CURP (comparados al final)', count($summary['missing_tutor_curp'])],
                 ['En Excel y no en 3°', count($summary['unmatched'])],
                 ['En 3° y no en Excel', count($summary['only_in_db'])],
                 ['Problemas', count($summary['problems'])],
             ]
         );
 
-        $this->printPlans($summary['plans']);
-        $this->printList('PENDIENTES — el tutor principal está ligado a 1° o 2° y no se toca', $summary['pending_lower']);
-        $this->printList('EN EXCEL Y NO EN 3° — la CURP del aspirante no está inscrita', $summary['unmatched']);
-        $this->printList('EN 3° Y NO EN EXCEL — inscritos activos sin fila', $summary['only_in_db']);
+        $this->printCompare('TUTORES PRINCIPALES', $primary);
+        $this->printCompare('DOMICILIOS', $address);
+        $this->printList('PENDIENTES — tutor ligado a 1° o 2° (solo lista)', $summary['pending_lower']);
+        $this->printList('EN EXCEL Y NO EN 3°', $summary['unmatched']);
+        $this->printList('EN 3° Y NO EN EXCEL', $summary['only_in_db']);
         $this->printList('PROBLEMAS', $summary['problems']);
-        $this->printSecondaryReview($summary['secondary_review']);
+        $this->printSecondaryReview($review);
         $this->printMissingTutorCurp($summary['missing_tutor_curp']);
 
         if (! $write) {
             $this->newLine();
-            $this->comment('Nada se escribió. Revisa pendientes y notas de baja antes de correr con --write.');
+            $this->comment('Nada se escribió. Con --write solo se agregan secundarios faltantes.');
         }
 
         return ($summary['problems'] ?? []) === [] ? self::SUCCESS : self::FAILURE;
     }
 
     /**
-     * @param  list<array<string, mixed>>  $plans
+     * @param  list<array<string, mixed>>  $rows
      */
-    private function printPlans(array $plans): void
+    private function printCompare(string $title, array $rows): void
     {
         $this->newLine();
-        $this->warn('=== CAMBIOS — '.count($plans).' ===');
-        if ($plans === []) {
-            $this->line('  Ninguno.');
-
-            return;
-        }
-
-        $this->table(
-            ['Fila', 'Alumno', 'Datos', 'Faltó', 'Modo', 'Principal Excel', 'Domicilio', 'Nota'],
-            array_map(function (array $row) {
-                $missing = $row['missing'] ?? [];
-
-                return [
-                    $row['excel_row'],
-                    $row['student'],
-                    ($row['completeness'] ?? 'parcial') === 'completo' ? 'completo' : 'parcial',
-                    $missing === [] ? '—' : implode(', ', $missing),
-                    $row['mode'],
-                    $row['after'],
-                    $row['address'],
-                    ($row['note'] ?? '') !== '' ? $row['note'] : '—',
-                ];
-            }, $plans)
-        );
-    }
-
-    /**
-     * @param  list<array<string, string>>  $rows
-     */
-    private function printSecondaryReview(array $rows): void
-    {
-        $this->newLine();
-        $this->warn('=== TUTORES SECUNDARIOS — comparar a mano, no se modifican — '.count($rows).' ===');
+        $this->warn('=== '.$title.' — '.count($rows).' ===');
         if ($rows === []) {
             $this->line('  Ninguno.');
 
@@ -140,25 +115,53 @@ class MigrateThirdGradeFromDirectory extends Command
         }
 
         $this->table(
-            ['Fila', 'Grupo', 'Alumno', 'En la base', 'En el Excel', 'Situación'],
+            ['Fila', 'Grupo', 'Alumno', 'En la base', 'En el Excel', 'Resultado', 'Diffs'],
+            array_map(fn (array $row) => [
+                $row['excel_row'],
+                $row['group'] !== '' ? $row['group'] : '—',
+                $row['student'],
+                $row['db'],
+                $row['excel'],
+                $row['match'],
+                ($row['diffs'] ?? []) === [] ? '—' : implode(', ', $row['diffs']),
+            ], $rows)
+        );
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $rows
+     */
+    private function printSecondaryReview(array $rows): void
+    {
+        $this->newLine();
+        $this->warn('=== TUTORES SECUNDARIOS — '.count($rows).' ===');
+        if ($rows === []) {
+            $this->line('  Ninguno.');
+
+            return;
+        }
+
+        $this->table(
+            ['Fila', 'Grupo', 'Alumno', 'Secundario BD', 'Secundario Excel', 'Otros tutores', 'Situación'],
             array_map(fn (array $row) => [
                 $row['excel_row'],
                 $row['group'] !== '' ? $row['group'] : '—',
                 $row['student'],
                 $row['db_secondary'],
                 $row['excel_secondary'],
+                $row['other_tutors'] ?? '—',
                 $row['situation'],
             ], $rows)
         );
     }
 
     /**
-     * @param  list<array<string, string>>  $rows
+     * @param  list<array<string, mixed>>  $rows
      */
     private function printMissingTutorCurp(array $rows): void
     {
         $this->newLine();
-        $this->warn('=== TUTOR PRINCIPAL SIN CURP — no se agrega — '.count($rows).' ===');
+        $this->warn('=== TUTOR PRINCIPAL SIN CURP — comparar con la base — '.count($rows).' ===');
         if ($rows === []) {
             $this->line('  Ninguno.');
 
@@ -166,14 +169,15 @@ class MigrateThirdGradeFromDirectory extends Command
         }
 
         $this->table(
-            ['Fila', 'Grupo', 'Alumno', 'Tutor en Excel', 'Teléfono', 'Parentesco', 'Motivo'],
+            ['Fila', 'Grupo', 'Alumno', 'En la base', 'En el Excel', 'Resultado', 'Diffs', 'Motivo'],
             array_map(fn (array $row) => [
                 $row['excel_row'] ?? '—',
                 ($row['group'] ?? '') !== '' ? $row['group'] : '—',
                 $row['student'] ?? '—',
-                $row['tutor'] ?? '—',
-                $row['phone'] ?? '—',
-                $row['kinship'] ?? '—',
+                $row['db'] ?? '—',
+                $row['excel'] ?? '—',
+                $row['match'] ?? '—',
+                ($row['diffs'] ?? []) === [] ? '—' : implode(', ', $row['diffs']),
                 $row['reason'] ?? '',
             ], $rows)
         );

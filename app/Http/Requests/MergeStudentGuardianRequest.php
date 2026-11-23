@@ -19,7 +19,18 @@ class MergeStudentGuardianRequest extends FormRequest
     {
         return [
             'draft_guardian_id' => ['nullable', 'integer', 'exists:guardians,id'],
-            'canonical_guardian_id' => ['required', 'integer', 'exists:guardians,id'],
+            'canonical_guardian_id' => [
+                'nullable',
+                'integer',
+                'exists:guardians,id',
+                'required_without:canonical_profile_id',
+            ],
+            'canonical_profile_id' => [
+                'nullable',
+                'integer',
+                'exists:profiles,id',
+                'required_without:canonical_guardian_id',
+            ],
             'survivor' => ['nullable', Rule::in(['draft', 'canonical'])],
             'field_sources' => ['nullable', 'array'],
             'field_sources.name' => ['nullable', Rule::in(['draft', 'canonical'])],

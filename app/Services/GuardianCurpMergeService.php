@@ -47,19 +47,7 @@ class GuardianCurpMergeService
                 ->first();
 
             if ($other) {
-                if ($other->student) {
-                    throw new RuntimeException('Esa CURP pertenece a un alumno; no se puede asignar a un tutor.');
-                }
-
-                if (! $other->guardian) {
-                    throw new RuntimeException('Esa CURP ya está registrada, pero no corresponde a un tutor.');
-                }
-
-                $guardian->loadMissing('students.profile');
-                throw new GuardianCurpConflictException(
-                    $this->canonicalGuardianPayload($other),
-                    $this->canonicalGuardianPayload($profile),
-                );
+                $this->assertLinkableOrConflict($other, $this->canonicalGuardianPayload($profile));
             }
         }
 
@@ -201,32 +189,63 @@ class GuardianCurpMergeService
             return;
         }
 
+        $this->assertLinkableOrConflict($other, null, [
+            'first_name' => $pending['first_name'] ?? null,
+            'last_name' => $pending['last_name'] ?? null,
+            'second_last_name' => $pending['second_last_name'] ?? null,
+            'phone' => $pending['phone'] ?? null,
+            'email' => $pending['email'] ?? null,
+            'relationship' => $pending['relationship'] ?? null,
+            'curp' => $normalized,
+            'name' => trim(implode(' ', array_filter([
+                $pending['first_name'] ?? null,
+                $pending['last_name'] ?? null,
+                $pending['second_last_name'] ?? null,
+            ]))),
+        ]);
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $draft
+     * @param  array<string, mixed>|null  $pending
+     */
+    private function assertLinkableOrConflict(Profile $other, ?array $draft = null, ?array $pending = null): void
+    {
         if ($other->student) {
             throw new RuntimeException('Esa CURP pertenece a un alumno; no se puede asignar a un tutor.');
         }
 
-        if (! $other->guardian) {
+        $isStaff = (bool) $other->staff;
+        $isTeacher = (bool) $other->teacher;
+        $isGuardian = (bool) $other->guardian;
+
+        if (! $isGuardian && ! $isStaff && ! $isTeacher) {
             throw new RuntimeException('Esa CURP ya está registrada, pero no corresponde a un tutor.');
         }
 
         throw new GuardianCurpConflictException(
             $this->canonicalGuardianPayload($other),
-            null,
-            [
-                'first_name' => $pending['first_name'] ?? null,
-                'last_name' => $pending['last_name'] ?? null,
-                'second_last_name' => $pending['second_last_name'] ?? null,
-                'phone' => $pending['phone'] ?? null,
-                'email' => $pending['email'] ?? null,
-                'relationship' => $pending['relationship'] ?? null,
-                'curp' => $normalized,
-                'name' => trim(implode(' ', array_filter([
-                    $pending['first_name'] ?? null,
-                    $pending['last_name'] ?? null,
-                    $pending['second_last_name'] ?? null,
-                ]))),
-            ],
+            $draft,
+            $pending,
+            $this->conflictMessage($isStaff, $isTeacher, $isGuardian),
         );
+    }
+
+    private function conflictMessage(bool $isStaff, bool $isTeacher, bool $isGuardian): string
+    {
+        if (($isStaff || $isTeacher) && ! $isGuardian) {
+            $parts = [];
+            if ($isStaff) {
+                $parts[] = 'personal';
+            }
+            if ($isTeacher) {
+                $parts[] = 'maestro';
+            }
+
+            return 'Esa CURP pertenece a '.implode(' y ', $parts).' registrado. ¿Enlazar como tutor?';
+        }
+
+        return 'Esa CURP ya pertenece a otro tutor registrado.';
     }
 
     /**
@@ -234,7 +253,8 @@ class GuardianCurpMergeService
      *
      * @param  array{
      *   draft_guardian_id?: int|null,
-     *   canonical_guardian_id: int,
+     *   canonical_guardian_id?: int|null,
+     *   canonical_profile_id?: int|null,
      *   survivor?: 'draft'|'canonical',
      *   field_sources?: array{name?: string, phone?: string, email?: string, address?: string},
      *   relationship?: string|null,
@@ -245,7 +265,6 @@ class GuardianCurpMergeService
     public function mergeGuardianByCurp(Student $student, array $options): Student
     {
         return DB::transaction(function () use ($student, $options) {
-            $canonicalId = (int) $options['canonical_guardian_id'];
             $draftId = isset($options['draft_guardian_id']) ? (int) $options['draft_guardian_id'] : null;
             $survivorSide = ($options['survivor'] ?? 'canonical') === 'draft' ? 'draft' : 'canonical';
             $sources = $options['field_sources'] ?? [];
@@ -253,10 +272,7 @@ class GuardianCurpMergeService
             $relationship = trim((string) ($options['relationship'] ?? ''));
             $confirmed = (bool) ($options['confirm_multi_student'] ?? false);
 
-            $canonical = Guardian::query()->with(['profile.address', 'students'])->find($canonicalId);
-            if (! $canonical || ! $canonical->profile) {
-                throw new RuntimeException('El tutor existente no se encontró.');
-            }
+            $canonical = $this->resolveCanonicalGuardian($options);
 
             $draft = null;
             if ($draftId) {
@@ -440,6 +456,51 @@ class GuardianCurpMergeService
             'found' => true,
             'profile' => $this->canonicalGuardianPayload($profile),
         ];
+    }
+
+    /**
+     * @param  array{
+     *   canonical_guardian_id?: int|null,
+     *   canonical_profile_id?: int|null
+     * }  $options
+     */
+    private function resolveCanonicalGuardian(array $options): Guardian
+    {
+        $canonicalId = isset($options['canonical_guardian_id']) ? (int) $options['canonical_guardian_id'] : 0;
+        if ($canonicalId > 0) {
+            $canonical = Guardian::query()->with(['profile.address', 'students'])->find($canonicalId);
+            if (! $canonical || ! $canonical->profile) {
+                throw new RuntimeException('El tutor existente no se encontró.');
+            }
+
+            return $canonical;
+        }
+
+        $profileId = isset($options['canonical_profile_id']) ? (int) $options['canonical_profile_id'] : 0;
+        if ($profileId <= 0) {
+            throw new RuntimeException('Falta el tutor o perfil canónico.');
+        }
+
+        $profile = Profile::query()
+            ->with(['student', 'teacher', 'staff', 'guardian', 'address'])
+            ->find($profileId);
+        if (! $profile) {
+            throw new RuntimeException('El perfil existente no se encontró.');
+        }
+        if ($profile->student) {
+            throw new RuntimeException('Esa CURP pertenece a un alumno; no se puede asignar a un tutor.');
+        }
+        if (! $profile->guardian && ! $profile->staff && ! $profile->teacher) {
+            throw new RuntimeException('Esa CURP ya está registrada, pero no corresponde a un tutor.');
+        }
+
+        $guardian = Guardian::firstOrCreate(
+            ['profile_id' => $profile->id],
+            ['Kinship' => null],
+        );
+        $guardian->load(['profile.address', 'students']);
+
+        return $guardian;
     }
 
     /**

@@ -5,7 +5,6 @@ namespace Tests\Feature\Admission;
 use App\Console\Commands\temporal\MigrateThirdGradeFromDirectoryService;
 use App\Enums\EnrollmentStatus;
 use App\Models\AcademicYear;
-use App\Models\Address;
 use App\Models\ClassGroup;
 use App\Models\Enrollment;
 use App\Models\GradeLevel;
@@ -24,9 +23,9 @@ class MigrateThirdGradeFromDirectoryServiceTest extends TestCase
 
     private const STUDENT_CURP = 'AAAA120101HOCRXXA1';
 
-    private const OLD_TUTOR_CURP = 'BBBB800101MOCRXXA2';
+    private const PRIMARY_CURP = 'BBBB800101MOCRXXA2';
 
-    private const NEW_TUTOR_CURP = 'CCCC750505HOCRXXA3';
+    private const OTHER_STUDENT_CURP = 'EEEE130202HOCRXXA5';
 
     private const SECONDARY_CURP = 'DDDD900101MOCRXXA4';
 
@@ -40,19 +39,16 @@ class MigrateThirdGradeFromDirectoryServiceTest extends TestCase
         parent::tearDown();
     }
 
-    public function test_primary_and_address_are_compared_without_writing(): void
+    public function test_preview_adds_missing_secondary_without_touching_primary(): void
     {
         [$year, $group] = $this->period('3°');
         $student = $this->makeStudent(self::STUDENT_CURP, 'ALUMNO', 'PRUEBA');
         $this->enroll($student, $year, $group);
-        $address = Address::query()->create($this->address('CALLE VIEJA', '1', '68000'));
-        $student->profile->update(['address_id' => $address->id]);
-        $primary = $this->link($student, self::OLD_TUTOR_CURP, 'TUTOR', 'VIEJO', 'PRUEBA', '5500000001', 'TIA', primary: true);
+        $primary = $this->link($student, self::PRIMARY_CURP, 'TUTOR', 'VIEJO', 'PRUEBA', '5500000001', 'MADRE', primary: true);
 
-        $this->path = $this->writeBook([$this->sampleRow(self::STUDENT_CURP, self::NEW_TUTOR_CURP, 'PRINCIPAL', [
-            'street' => 'CALLE FICTICIA',
-            's_name' => 'SECUNDARIO',
-            's_paterno' => 'LISTA',
+        $this->path = $this->writeBook([$this->sampleRow(self::STUDENT_CURP, [
+            's_name' => 'NUEVO',
+            's_paterno' => 'SEC',
             's_materno' => 'PRUEBA',
             's_kinship' => 'PADRE',
             's_phone' => '5500000003',
@@ -61,82 +57,48 @@ class MigrateThirdGradeFromDirectoryServiceTest extends TestCase
         $preview = app(MigrateThirdGradeFromDirectoryService::class)->preview($this->path, $year->id);
 
         $this->assertSame(0, $preview['applied']);
-        $this->assertSame('no coinciden', $preview['primary_compare'][0]['match']);
-        $this->assertContains('CURP', $preview['primary_compare'][0]['diffs']);
-        $this->assertSame('no coinciden', $preview['address_compare'][0]['match']);
-        $this->assertSame('se agregaría', $preview['secondary_review'][0]['situation']);
-        $this->assertSame('CALLE VIEJA', $address->fresh()->street_name);
-        $this->assertSame(self::OLD_TUTOR_CURP, $primary->profile->fresh()->national_id);
+        $this->assertCount(1, $preview['secondary_would_add']);
+        $this->assertSame('se agregaría', $preview['secondary_would_add'][0]['situation']);
+        $this->assertSame(self::PRIMARY_CURP, $primary->profile->fresh()->national_id);
         $this->assertCount(1, $student->fresh()->guardians);
     }
 
-    public function test_matching_primary_and_address_are_reported_as_coinciden(): void
-    {
-        [$year, $group] = $this->period('3°');
-        $student = $this->makeStudent(self::STUDENT_CURP, 'ALUMNO', 'PRUEBA');
-        $this->enroll($student, $year, $group);
-        $address = Address::query()->create([
-            'street_type' => 'CALLE',
-            'street_name' => 'CALLE FICTICIA',
-            'house_number' => '100',
-            'neighborhood_type' => 'COLONIA',
-            'neighborhood_name' => 'COLONIA PRUEBA',
-            'postal_code' => '68000',
-            'city' => 'CIUDAD PRUEBA',
-            'state' => 'Oaxaca',
-        ]);
-        $student->profile->update(['address_id' => $address->id]);
-        $this->link($student, self::NEW_TUTOR_CURP, 'PRINCIPAL', 'NUEVO', 'TUTOR', '5500000002', 'MADRE', primary: true);
-
-        $this->path = $this->writeBook([$this->sampleRow(self::STUDENT_CURP, self::NEW_TUTOR_CURP, 'PRINCIPAL')]);
-
-        $preview = app(MigrateThirdGradeFromDirectoryService::class)->preview($this->path, $year->id);
-
-        $this->assertSame('coinciden', $preview['primary_compare'][0]['match']);
-        $this->assertSame([], $preview['primary_compare'][0]['diffs']);
-        $this->assertSame('coinciden', $preview['address_compare'][0]['match']);
-        $this->assertSame([], $preview['secondary_review']);
-    }
-
-    public function test_apply_adds_missing_secondary_and_does_not_touch_existing_one(): void
+    public function test_apply_adds_missing_secondary_and_leaves_existing_untouched(): void
     {
         [$year, $group] = $this->period('3°');
         $without = $this->makeStudent(self::STUDENT_CURP, 'ALUMNO', 'PRUEBA');
         $this->enroll($without, $year, $group);
-        $this->link($without, self::OLD_TUTOR_CURP, 'TUTOR', 'VIEJO', 'PRUEBA', '5500000001', 'MADRE', primary: true);
+        $this->link($without, self::PRIMARY_CURP, 'TUTOR', 'VIEJO', 'PRUEBA', '5500000001', 'MADRE', primary: true);
 
-        $with = $this->makeStudent('EEEE130202HOCRXXA5', 'OTRO', 'PRUEBA');
+        $with = $this->makeStudent(self::OTHER_STUDENT_CURP, 'OTRO', 'PRUEBA');
         $this->enroll($with, $year, $group);
-        $this->link($with, self::NEW_TUTOR_CURP, 'PRINCIPAL', 'NUEVO', 'TUTOR', '5500000002', 'MADRE', primary: true);
+        $this->link($with, 'CCCC750505HOCRXXA3', 'PRINCIPAL', 'NUEVO', 'TUTOR', '5500000002', 'MADRE', primary: true);
         $secondary = $this->link($with, self::SECONDARY_CURP, 'SECUNDARIO', 'BASE', 'PRUEBA', '5500000004', 'TIA', secondary: true);
-        $other = $this->link($with, 'IIII700101HOCRXXA9', 'OTRO', 'TUTOR', 'EXTRA', '5500000008', 'TIO');
 
         $this->path = $this->writeBook([
-            $this->sampleRow(self::STUDENT_CURP, self::OLD_TUTOR_CURP, 'TUTOR', [
-                'g_paterno' => 'VIEJO',
-                'g_materno' => 'PRUEBA',
-                'phone' => '5500000001',
+            $this->sampleRow(self::STUDENT_CURP, [
                 's_name' => 'NUEVO',
                 's_paterno' => 'SEC',
                 's_materno' => 'PRUEBA',
                 's_kinship' => 'PADRE',
                 's_phone' => '5500000003',
             ]),
-            $this->sampleRow('EEEE130202HOCRXXA5', self::NEW_TUTOR_CURP, 'PRINCIPAL', [
+            $this->sampleRow(self::OTHER_STUDENT_CURP, [
                 's_name' => 'OTRO',
                 's_paterno' => 'LISTA',
                 's_materno' => 'PRUEBA',
                 's_kinship' => 'PADRE',
-                's_phone' => '5500000003',
+                's_phone' => '5500000099',
             ]),
         ]);
 
         $result = app(MigrateThirdGradeFromDirectoryService::class)->apply($this->path, $year->id);
 
         $this->assertSame(1, $result['applied']);
-        $situations = array_column($result['secondary_review'], 'situation');
-        $this->assertContains('agregado', $situations);
-        $this->assertContains('ya tiene', $situations);
+        $this->assertCount(1, $result['secondary_would_add']);
+        $this->assertSame('agregado', $result['secondary_would_add'][0]['situation']);
+        $this->assertCount(1, $result['secondary_already_has']);
+        $this->assertSame('ya tiene (Excel difiere)', $result['secondary_already_has'][0]['situation']);
 
         $without->refresh()->load('guardians.profile');
         $added = $without->guardians->first(fn (Guardian $guardian) => (bool) $guardian->pivot->is_secondary);
@@ -148,68 +110,73 @@ class MigrateThirdGradeFromDirectoryServiceTest extends TestCase
         $secondary->profile->refresh();
         $this->assertSame('SECUNDARIO', $secondary->profile->first_name);
         $this->assertSame('5500000004', $secondary->profile->phone_number);
-
-        $withReview = collect($result['secondary_review'])->firstWhere('student', 'OTRO PRUEBA');
-        $this->assertStringContainsString('OTRO TUTOR EXTRA', $withReview['other_tutors']);
-        $this->assertSame('OTRO', $other->profile->fresh()->first_name);
     }
 
-    public function test_tutor_linked_to_first_or_second_grade_is_only_listed(): void
-    {
-        [$year, $third] = $this->period('3°');
-        $first = $this->groupFor($year, '1°');
-
-        $firstChild = $this->makeStudent('FFFF120303HOCRXXA6', 'NINO', 'PRUEBA');
-        $this->enroll($firstChild, $year, $first);
-        $firstTutor = $this->link($firstChild, self::NEW_TUTOR_CURP, 'TUTOR', 'PRIMERO', 'PRUEBA', '5500000002', 'MADRE', primary: true);
-
-        $thirdFromFirst = $this->makeStudent(self::STUDENT_CURP, 'ALUMNO', 'PRUEBA');
-        $this->enroll($thirdFromFirst, $year, $third);
-        $old = $this->link($thirdFromFirst, self::OLD_TUTOR_CURP, 'TUTOR', 'VIEJO', 'PRUEBA', '5500000001', 'TIA', primary: true);
-        $oldAddress = Address::query()->create($this->address('NO TOCAR', '9', '68000'));
-        $thirdFromFirst->profile->update(['address_id' => $oldAddress->id]);
-
-        $this->path = $this->writeBook([$this->sampleRow(self::STUDENT_CURP, self::NEW_TUTOR_CURP, 'TUTOR')]);
-
-        $result = app(MigrateThirdGradeFromDirectoryService::class)->apply($this->path, $year->id);
-
-        $this->assertSame(0, $result['applied']);
-        $this->assertCount(1, $result['pending_lower']);
-        $this->assertSame('TUTOR', $firstTutor->profile->fresh()->first_name);
-        $this->assertSame('TUTOR', $old->profile->fresh()->first_name);
-        $this->assertSame('NO TOCAR', $oldAddress->fresh()->street_name);
-        $this->assertNotEmpty($result['primary_compare']);
-        $this->assertNotEmpty($result['address_compare']);
-    }
-
-    public function test_primary_without_curp_is_compared_to_current_db_primary_and_address_is_not_written(): void
+    public function test_blocks_when_secondary_matches_tutor_of_another_student(): void
     {
         [$year, $group] = $this->period('3°');
         $student = $this->makeStudent(self::STUDENT_CURP, 'ALUMNO', 'PRUEBA');
         $this->enroll($student, $year, $group);
-        $address = Address::query()->create($this->address('CALLE COMPARTIDA', '10', '68000'));
-        $student->profile->update(['address_id' => $address->id]);
-        $tutor = $this->link($student, self::OLD_TUTOR_CURP, 'PRINCIPAL', 'NUEVO', 'TUTOR', '5500000002', 'MADRE', primary: true);
+        $this->link($student, self::PRIMARY_CURP, 'TUTOR', 'VIEJO', 'PRUEBA', '5500000001', 'MADRE', primary: true);
 
-        $empty = $this->makeStudent('FFFF120303HOCRXXA6', 'SIN', 'TUTOR');
-        $this->enroll($empty, $year, $group);
+        $other = $this->makeStudent(self::OTHER_STUDENT_CURP, 'OTRO', 'PRUEBA');
+        $this->enroll($other, $year, $group);
+        $this->link($other, 'CCCC750505HOCRXXA3', 'SHARED', 'NAME', 'PRUEBA', '5500000077', 'PADRE', primary: true);
 
-        $this->path = $this->writeBook([
-            $this->sampleRow(self::STUDENT_CURP, 'CCCC750505HOCRXX', 'PRINCIPAL', [
-                'street' => 'CALLE NUEVA',
-            ]),
-            $this->sampleRow('FFFF120303HOCRXXA6', '', 'SIN CURP'),
-        ]);
+        $this->path = $this->writeBook([$this->sampleRow(self::STUDENT_CURP, [
+            's_name' => 'SHARED',
+            's_paterno' => 'NAME',
+            's_materno' => 'PRUEBA',
+            's_kinship' => 'TIO',
+            's_phone' => '5500000077',
+        ])]);
 
         $result = app(MigrateThirdGradeFromDirectoryService::class)->apply($this->path, $year->id);
 
         $this->assertSame(0, $result['applied']);
-        $this->assertCount(2, $result['missing_tutor_curp']);
-        $matched = collect($result['missing_tutor_curp'])->firstWhere('student', 'ALUMNO PRUEBA');
-        $this->assertSame('coinciden (sin CURP en Excel)', $matched['match']);
-        $this->assertSame('CALLE COMPARTIDA', $address->fresh()->street_name);
-        $this->assertSame(self::OLD_TUTOR_CURP, $tutor->profile->fresh()->national_id);
-        $this->assertSame(0, $empty->fresh()->guardians()->count());
+        $this->assertCount(1, $result['secondary_blocked_match']);
+        $this->assertSame('bloqueado por match', $result['secondary_blocked_match'][0]['situation']);
+        $this->assertCount(1, $student->fresh()->guardians);
+    }
+
+    public function test_name_only_with_homonym_is_ambiguous(): void
+    {
+        [$year, $group] = $this->period('3°');
+        $student = $this->makeStudent(self::STUDENT_CURP, 'ALUMNO', 'PRUEBA');
+        $this->enroll($student, $year, $group);
+        $this->link($student, self::PRIMARY_CURP, 'TUTOR', 'VIEJO', 'PRUEBA', '5500000001', 'MADRE', primary: true);
+
+        $other = $this->makeStudent(self::OTHER_STUDENT_CURP, 'OTRO', 'PRUEBA');
+        $this->enroll($other, $year, $group);
+        $this->link($other, 'CCCC750505HOCRXXA3', 'SOLO', 'NOMBRE', 'PRUEBA', '5500000088', 'PADRE', primary: true);
+
+        $this->path = $this->writeBook([$this->sampleRow(self::STUDENT_CURP, [
+            's_name' => 'SOLO',
+            's_paterno' => 'NOMBRE',
+            's_materno' => 'PRUEBA',
+            's_kinship' => 'TIO',
+            's_phone' => '',
+        ])]);
+
+        $result = app(MigrateThirdGradeFromDirectoryService::class)->preview($this->path, $year->id);
+
+        $this->assertCount(1, $result['secondary_ambiguous']);
+        $this->assertSame('ambiguo', $result['secondary_ambiguous'][0]['situation']);
+    }
+
+    public function test_excel_without_secondary_is_listed(): void
+    {
+        [$year, $group] = $this->period('3°');
+        $student = $this->makeStudent(self::STUDENT_CURP, 'ALUMNO', 'PRUEBA');
+        $this->enroll($student, $year, $group);
+        $this->link($student, self::PRIMARY_CURP, 'TUTOR', 'VIEJO', 'PRUEBA', '5500000001', 'MADRE', primary: true);
+
+        $this->path = $this->writeBook([$this->sampleRow(self::STUDENT_CURP)]);
+
+        $result = app(MigrateThirdGradeFromDirectoryService::class)->preview($this->path, $year->id);
+
+        $this->assertCount(1, $result['secondary_excel_missing']);
+        $this->assertSame('Excel sin secundario', $result['secondary_excel_missing'][0]['situation']);
     }
 
     /**
@@ -291,45 +258,15 @@ class MigrateThirdGradeFromDirectoryServiceTest extends TestCase
     }
 
     /**
-     * @return array<string, string>
-     */
-    private function address(string $street, string $number, string $postal): array
-    {
-        return [
-            'street_type' => 'CALLE',
-            'street_name' => $street,
-            'house_number' => $number,
-            'neighborhood_type' => 'COLONIA',
-            'neighborhood_name' => 'COLONIA PRUEBA',
-            'postal_code' => $postal,
-            'city' => 'CIUDAD PRUEBA',
-            'state' => 'Oaxaca',
-        ];
-    }
-
-    /**
      * @param  array<string, string>  $overrides
      * @return array<string, string>
      */
-    private function sampleRow(string $studentCurp, string $tutorCurp, string $tutorName, array $overrides = []): array
+    private function sampleRow(string $studentCurp, array $overrides = []): array
     {
         return array_merge([
             'student' => 'ALUMNO DE PRUEBA',
             'curp' => $studentCurp,
             'group' => 'A',
-            'street_type' => 'CALLE',
-            'street' => 'CALLE FICTICIA',
-            'interior' => '',
-            'exterior' => '100',
-            'settlement_type' => 'COLONIA',
-            'settlement' => 'COLONIA PRUEBA',
-            'city' => 'CIUDAD PRUEBA',
-            'g_paterno' => 'NUEVO',
-            'g_materno' => 'TUTOR',
-            'g_name' => $tutorName,
-            'g_curp' => $tutorCurp,
-            'kinship' => 'MADRE',
-            'phone' => '5500000002',
             's_paterno' => '',
             's_materno' => '',
             's_name' => '',
@@ -384,25 +321,23 @@ class MigrateThirdGradeFromDirectoryServiceTest extends TestCase
                 'D' => $row['student'],
                 'E' => $row['curp'],
                 'F' => $row['group'],
-                'K' => $row['street_type'],
-                'L' => $row['street'],
-                'M' => $row['interior'],
-                'N' => $row['exterior'],
-                'O' => $row['settlement_type'],
-                'P' => $row['settlement'],
-                'Q' => $row['city'],
-                'R' => $row['g_paterno'],
-                'S' => $row['g_materno'],
-                'T' => $row['g_name'],
-                'U' => $row['g_curp'],
-                'V' => $row['kinship'],
-                'W' => $row['phone'],
+                'K' => 'CALLE',
+                'L' => 'CALLE FICTICIA',
+                'N' => '100',
+                'O' => 'COLONIA',
+                'P' => 'COLONIA PRUEBA',
+                'Q' => 'CIUDAD PRUEBA',
+                'R' => 'NUEVO',
+                'S' => 'TUTOR',
+                'T' => 'PRINCIPAL',
+                'U' => self::PRIMARY_CURP,
+                'V' => 'MADRE',
+                'W' => '5500000002',
                 'X' => $row['s_paterno'],
                 'Y' => $row['s_materno'],
                 'Z' => $row['s_name'],
                 'AA' => $row['s_kinship'],
                 'AB' => $row['s_phone'],
-                'AC' => $row['notes'] ?? '',
             ] as $column => $value) {
                 $active->setCellValueExplicit($column.$r, $value, DataType::TYPE_STRING);
             }

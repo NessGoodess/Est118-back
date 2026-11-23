@@ -27,6 +27,32 @@
         <p><strong>{{ $tutor['name'] ?? '—' }}</strong></p>
         <p>CURP: {{ $tutor['curp'] ?? '—' }}</p>
         <p>Tel: {{ $tutor['phone'] ?? '—' }} · Correo: {{ $tutor['email'] ?? '—' }}</p>
+        @php
+            $roleLabels = $tutor['role_labels'] ?? [];
+            $staff = $tutor['staff'] ?? null;
+            $teacher = $tutor['teacher'] ?? null;
+            $subjects = is_array($teacher['subjects'] ?? null) ? $teacher['subjects'] : [];
+        @endphp
+        @if (!empty($roleLabels))
+            <p>Roles: {{ implode(', ', $roleLabels) }}</p>
+        @endif
+        @if (is_array($staff))
+            <p>Personal — puesto: {{ $staff['position'] ?: '—' }}
+                · depto: {{ $staff['department'] ?: '—' }}</p>
+        @endif
+        @if (is_array($teacher))
+            <p>Maestro
+                @if (!empty($teacher['position']))
+                    — puesto: {{ $teacher['position'] }}
+                @endif
+                @if (!empty($teacher['department']))
+                    · depto: {{ $teacher['department'] }}
+                @endif
+            </p>
+            @if ($subjects !== [])
+                <p>Materias: {{ implode(', ', $subjects) }}</p>
+            @endif
+        @endif
         <p>Alumnos ligados: {{ $tutor['linked_count'] ?? 0 }}
             (umbral de aviso: {{ $tutor['threshold'] ?? '—' }})</p>
     </div>

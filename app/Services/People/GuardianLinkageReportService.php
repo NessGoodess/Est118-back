@@ -7,7 +7,6 @@ use App\Models\AcademicYear;
 use App\Models\Guardian;
 use App\Models\Profile;
 use App\Models\Student;
-use Illuminate\Support\Collection;
 
 /**
  * Enriched tutor↔student linkage for conflict UI and printable PDF.
@@ -50,18 +49,25 @@ class GuardianLinkageReportService
      */
     public function payloadForProfile(Profile $profile): array
     {
+        $profile->loadMissing(['guardian', 'teacher.schoolClasses.subject', 'staff', 'student']);
+
         $roles = [];
+        $roleLabels = [];
         if ($profile->guardian) {
             $roles[] = 'guardian';
+            $roleLabels[] = 'Tutor';
         }
-        if ($profile->relationLoaded('teacher') ? $profile->teacher : $profile->teacher()->exists()) {
-            $roles[] = 'teacher';
-        }
-        if ($profile->relationLoaded('staff') ? $profile->staff : $profile->staff()->exists()) {
+        if ($profile->staff) {
             $roles[] = 'staff';
+            $roleLabels[] = 'Personal';
         }
-        if ($profile->relationLoaded('student') ? $profile->student : $profile->student()->exists()) {
+        if ($profile->teacher) {
+            $roles[] = 'teacher';
+            $roleLabels[] = 'Maestro';
+        }
+        if ($profile->student) {
             $roles[] = 'student';
+            $roleLabels[] = 'Alumno';
         }
 
         $students = [];
@@ -83,6 +89,37 @@ class GuardianLinkageReportService
             }
         }
 
+        $staffPayload = null;
+        if ($profile->staff) {
+            $staffPayload = [
+                'position' => $profile->staff->position,
+                'department' => $profile->staff->department,
+            ];
+        }
+
+        $teacherPayload = null;
+        if ($profile->teacher) {
+            $subjects = $profile->teacher->schoolClasses
+                ->map(fn ($schoolClass) => trim((string) ($schoolClass->subject?->name ?? '')))
+                ->filter()
+                ->unique()
+                ->values()
+                ->all();
+            $teacherPayload = [];
+            $position = trim((string) ($profile->teacher->position ?? ''));
+            $department = trim((string) ($profile->teacher->department ?? ''));
+            if ($position !== '') {
+                $teacherPayload['position'] = $position;
+            }
+            if ($department !== '') {
+                $teacherPayload['department'] = $department;
+            }
+            // Subjects are optional — omit the key until classes/subjects exist.
+            if ($subjects !== []) {
+                $teacherPayload['subjects'] = $subjects;
+            }
+        }
+
         $linkedCount = count($students);
 
         return [
@@ -93,6 +130,9 @@ class GuardianLinkageReportService
             'phone' => $profile->phone_number,
             'email' => $profile->email,
             'roles' => $roles,
+            'role_labels' => $roleLabels,
+            'staff' => $staffPayload,
+            'teacher' => $teacherPayload,
             'students' => $students,
             'linked_count' => $linkedCount,
             'threshold' => $this->threshold(),
@@ -105,7 +145,7 @@ class GuardianLinkageReportService
      */
     public function payloadForGuardian(Guardian $guardian): array
     {
-        $guardian->loadMissing('profile.teacher', 'profile.staff', 'profile.student', 'profile.guardian');
+        $guardian->loadMissing('profile.teacher.schoolClasses.subject', 'profile.staff', 'profile.student', 'profile.guardian');
         $profile = $guardian->profile;
         if (! $profile) {
             return [
@@ -116,6 +156,9 @@ class GuardianLinkageReportService
                 'phone' => null,
                 'email' => null,
                 'roles' => ['guardian'],
+                'role_labels' => ['Tutor'],
+                'staff' => null,
+                'teacher' => null,
                 'students' => [],
                 'linked_count' => 0,
                 'threshold' => $this->threshold(),

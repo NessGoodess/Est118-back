@@ -2,9 +2,16 @@
 
 namespace Tests\Feature\Students;
 
+use App\Models\AcademicYear;
+use App\Models\ClassGroup;
+use App\Models\GradeLevel;
 use App\Models\Guardian;
 use App\Models\Profile;
+use App\Models\SchoolClass;
+use App\Models\Staff;
 use App\Models\Student;
+use App\Models\Subject;
+use App\Models\Teacher;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Sanctum\Sanctum;
@@ -385,6 +392,162 @@ class StudentFamilyTest extends TestCase
 
         $this->deleteJson("/api/students/{$student->id}/guardians/{$guardian->id}")
             ->assertUnprocessable();
+    }
+
+    public function test_store_guardian_staff_curp_returns_409_with_enriched_payload(): void
+    {
+        $this->actingEditor();
+        $student = $this->student('ANA', 'TORRES');
+        $profile = Profile::query()->create([
+            'national_id' => 'REEE841021MDFYSL08',
+            'first_name' => 'Elena',
+            'last_name' => 'Reyes',
+            'gender' => 'F',
+        ]);
+        Staff::query()->create([
+            'profile_id' => $profile->id,
+            'position' => 'Secretaria',
+            'department' => 'Administración',
+            'status' => 'active',
+        ]);
+
+        $this->postJson("/api/students/{$student->id}/guardians", [
+            'first_name' => 'Elena',
+            'last_name' => 'Reyes',
+            'curp' => 'REEE841021MDFYSL08',
+            'relationship' => 'Madre',
+            'address_mode' => 'new',
+            'address' => [
+                'street_type' => 'Calle',
+                'street_name' => 'Reforma',
+                'house_number' => '1',
+                'neighborhood_type' => 'Colonia',
+                'neighborhood_name' => 'Centro',
+                'postal_code' => '68000',
+                'city' => 'Oaxaca',
+                'state' => 'Oaxaca',
+            ],
+        ])
+            ->assertStatus(409)
+            ->assertJsonPath('code', 'guardian_curp_exists')
+            ->assertJsonPath('canonical.guardian_id', null)
+            ->assertJsonPath('canonical.profile_id', $profile->id)
+            ->assertJsonPath('canonical.staff.position', 'Secretaria')
+            ->assertJsonPath('canonical.role_labels.0', 'Personal');
+    }
+
+    public function test_store_guardian_teacher_curp_includes_subjects(): void
+    {
+        $this->actingEditor();
+        $student = $this->student('ANA', 'TORRES');
+        $profile = Profile::query()->create([
+            'national_id' => 'TEAC800101HDFRRR09',
+            'first_name' => 'Mario',
+            'last_name' => 'Docente',
+            'gender' => 'M',
+        ]);
+        $teacher = Teacher::query()->create([
+            'profile_id' => $profile->id,
+            'position' => 'Titular',
+            'department' => 'Primaria',
+            'status' => 'active',
+        ]);
+        $year = AcademicYear::factory()->create(['is_active' => true]);
+        $grade = GradeLevel::query()->firstOrCreate(['name' => '3°']);
+        $group = ClassGroup::query()->create([
+            'academic_year_id' => $year->id,
+            'grade_level_id' => $grade->id,
+            'name' => 'A',
+        ]);
+        $subject = Subject::query()->create(['name' => 'Matemáticas', 'code' => 'MAT-TEST']);
+        SchoolClass::query()->create([
+            'subject_id' => $subject->id,
+            'class_group_id' => $group->id,
+            'teacher_id' => $teacher->id,
+        ]);
+
+        $this->postJson("/api/students/{$student->id}/guardians", [
+            'first_name' => 'Mario',
+            'last_name' => 'Docente',
+            'curp' => 'TEAC800101HDFRRR09',
+            'relationship' => 'Padre',
+            'address_mode' => 'new',
+            'address' => [
+                'street_type' => 'Calle',
+                'street_name' => 'Reforma',
+                'house_number' => '1',
+                'neighborhood_type' => 'Colonia',
+                'neighborhood_name' => 'Centro',
+                'postal_code' => '68000',
+                'city' => 'Oaxaca',
+                'state' => 'Oaxaca',
+            ],
+        ])
+            ->assertStatus(409)
+            ->assertJsonPath('code', 'guardian_curp_exists')
+            ->assertJsonPath('canonical.guardian_id', null)
+            ->assertJsonPath('canonical.teacher.subjects.0', 'Matemáticas')
+            ->assertJsonPath('canonical.role_labels.0', 'Maestro');
+    }
+
+    public function test_merge_by_curp_promotes_staff_profile_to_guardian(): void
+    {
+        $this->actingEditor();
+        $student = $this->student('ANA', 'TORRES');
+        $profile = Profile::query()->create([
+            'national_id' => 'REEE841021MDFYSL08',
+            'first_name' => 'Elena',
+            'last_name' => 'Reyes',
+            'gender' => 'F',
+        ]);
+        Staff::query()->create([
+            'profile_id' => $profile->id,
+            'position' => 'Secretaria',
+            'department' => 'Administración',
+            'status' => 'active',
+        ]);
+
+        $this->postJson("/api/students/{$student->id}/guardians/merge-by-curp", [
+            'canonical_profile_id' => $profile->id,
+            'relationship' => 'Madre',
+            'pending' => [
+                'first_name' => 'Elena',
+                'last_name' => 'Reyes',
+                'relationship' => 'Madre',
+                'curp' => 'REEE841021MDFYSL08',
+            ],
+        ])->assertOk();
+
+        $guardian = Guardian::query()->where('profile_id', $profile->id)->first();
+        $this->assertNotNull($guardian);
+        $this->assertTrue($student->fresh()->guardians()->whereKey($guardian->id)->exists());
+        $this->assertDatabaseHas('staff', ['profile_id' => $profile->id]);
+    }
+
+    public function test_linkage_report_pdf_for_guardian_and_profile(): void
+    {
+        $this->actingEditor();
+        $guardian = $this->guardian('ROSA', 'LOPEZ', 'LOPR850101MDFPRS09');
+        $this->get("/api/guardians/{$guardian->id}/linkage-report.pdf")
+            ->assertOk()
+            ->assertHeader('content-type', 'application/pdf');
+
+        $profile = Profile::query()->create([
+            'national_id' => 'STAF900101MDFABC01',
+            'first_name' => 'Lucia',
+            'last_name' => 'Staff',
+            'gender' => 'F',
+        ]);
+        Staff::query()->create([
+            'profile_id' => $profile->id,
+            'position' => 'Intendencia',
+            'department' => 'Servicios',
+            'status' => 'active',
+        ]);
+
+        $this->get("/api/profiles/{$profile->id}/linkage-report.pdf")
+            ->assertOk()
+            ->assertHeader('content-type', 'application/pdf');
     }
 
     private function student(string $first, string $last): Student

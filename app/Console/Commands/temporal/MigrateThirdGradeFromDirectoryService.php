@@ -20,11 +20,8 @@ use RuntimeException;
 use Throwable;
 
 /**
- * Compare 3° directory Excel against the database.
- * Primary tutor and address are compared only (coinciden / no coinciden).
- * Pending 1°/2° links are listed only.
- * Secondary tutors: add only when the student has none; already-present ones are listed.
- * Primary tutors without a usable CURP are compared to the current DB primary at the end.
+ * Third-grade directory Excel: secondary tutors only.
+ * Does not create/update/compare primary tutors or addresses.
  */
 class MigrateThirdGradeFromDirectoryService
 {
@@ -74,11 +71,6 @@ class MigrateThirdGradeFromDirectoryService
             throw new RuntimeException('No existe el grado 3° en el catálogo.');
         }
 
-        $lowerGradeIds = array_values(array_filter([
-            $this->findGrade('1')?->id,
-            $this->findGrade('2')?->id,
-        ]));
-
         [$sheetName, $rows] = $this->readRows($path);
         $enrollments = $this->enrollments($year->id, (int) $third->id);
         $byStudentCurp = [];
@@ -89,15 +81,13 @@ class MigrateThirdGradeFromDirectoryService
             }
         }
 
-        $protectedIds = $this->protectedGuardianIds($year->id, $lowerGradeIds);
-
-        $primaryCompare = [];
-        $addressCompare = [];
-        $pending = [];
-        $missingCurp = [];
+        $wouldAdd = [];
+        $alreadyHas = [];
+        $blockedMatch = [];
+        $ambiguous = [];
+        $excelMissing = [];
         $unmatched = [];
         $problems = [];
-        $secondaryReview = [];
         $usedEnrollmentIds = [];
         $applied = 0;
 
@@ -123,46 +113,39 @@ class MigrateThirdGradeFromDirectoryService
             $enrollment = $found[0];
             $usedEnrollmentIds[(int) $enrollment->id] = true;
             $student = $enrollment->student;
-            $student->loadMissing('profile.address', 'guardians.profile');
+            $student->loadMissing('guardians.profile');
             $group = (string) ($row['group'] ?? $enrollment->classGroup?->name ?? '');
 
-            $pendingReason = $this->pendingLowerReason($student, $row, $studentCurp, $protectedIds);
-            if ($pendingReason !== null) {
-                $pending[] = [
-                    'excel_row' => $row['row'],
-                    'student' => $this->personName($student->profile),
-                    'curp' => $studentCurp,
-                    'reason' => $pendingReason,
-                ];
-            }
+            $plan = $this->planSecondary($student, $row, $group);
+            $bucket = $plan['bucket'];
+            $report = $plan['report'];
 
-            $excelCurp = $this->usableTutorCurp((string) ($row['g_curp'] ?? ''), $studentCurp);
-            if ($excelCurp === null) {
-                $missingCurp[] = $this->missingCurpReport($student, $row, $group, $studentCurp);
-            } else {
-                $primaryCompare[] = $this->comparePrimary($student, $row, $group, $excelCurp);
-            }
+            match ($bucket) {
+                'would_add' => $wouldAdd[] = $report,
+                'already_has' => $alreadyHas[] = $report,
+                'blocked_match' => $blockedMatch[] = $report,
+                'ambiguous' => $ambiguous[] = $report,
+                'excel_missing' => $excelMissing[] = $report,
+                default => null,
+            };
 
-            $addressCompare[] = $this->compareAddress($student, $row, $group);
-
-            $secondary = $this->planSecondary($student, $row, $group);
-            if ($secondary !== null) {
-                $secondaryReview[] = $secondary['report'];
-                if ($write && ($secondary['write'] ?? null) !== null) {
-                    try {
-                        DB::transaction(function () use ($secondary) {
-                            ($secondary['write'])();
-                        });
-                        $applied++;
-                        $secondaryReview[array_key_last($secondaryReview)]['situation'] = 'agregado';
-                    } catch (Throwable $exception) {
-                        $problems[] = [
-                            'excel_row' => $row['row'],
-                            'student' => $this->personName($student->profile),
-                            'curp' => $studentCurp,
-                            'reason' => $exception->getMessage(),
-                        ];
+            if ($write && isset($plan['write'])) {
+                try {
+                    DB::transaction(function () use ($plan) {
+                        ($plan['write'])();
+                    });
+                    $applied++;
+                    $last = array_key_last($wouldAdd);
+                    if ($last !== null) {
+                        $wouldAdd[$last]['situation'] = 'agregado';
                     }
+                } catch (Throwable $exception) {
+                    $problems[] = [
+                        'excel_row' => $row['row'],
+                        'student' => $this->personName($student->profile),
+                        'curp' => $studentCurp,
+                        'reason' => $exception->getMessage(),
+                    ];
                 }
             }
         }
@@ -171,15 +154,24 @@ class MigrateThirdGradeFromDirectoryService
             if (isset($usedEnrollmentIds[(int) $enrollment->id])) {
                 continue;
             }
-            $review = $this->planSecondary(
-                $enrollment->student,
+            $student = $enrollment->student;
+            if (! $student) {
+                continue;
+            }
+            $student->loadMissing('guardians.profile');
+            $plan = $this->planSecondary(
+                $student,
                 null,
                 (string) ($enrollment->classGroup?->name ?? ''),
             );
-            if ($review !== null) {
-                $secondaryReview[] = $review['report'];
+            if ($plan['bucket'] === 'already_has') {
+                $alreadyHas[] = $plan['report'];
+            } elseif ($plan['bucket'] === 'excel_missing') {
+                $excelMissing[] = $plan['report'];
             }
         }
+
+        $secondaryReview = array_merge($wouldAdd, $alreadyHas, $blockedMatch, $ambiguous, $excelMissing);
 
         return [
             'dry_run' => ! $write,
@@ -187,253 +179,229 @@ class MigrateThirdGradeFromDirectoryService
             'academic_year_label' => trim($year->year_start.'-'.$year->year_end),
             'excel_rows' => count($rows),
             'db_students' => $enrollments->count(),
-            'primary_compare' => $primaryCompare,
-            'address_compare' => $addressCompare,
-            'pending_lower' => $pending,
-            'missing_tutor_curp' => $missingCurp,
+            'secondary_would_add' => $wouldAdd,
+            'secondary_already_has' => $alreadyHas,
+            'secondary_blocked_match' => $blockedMatch,
+            'secondary_ambiguous' => $ambiguous,
+            'secondary_excel_missing' => $excelMissing,
+            'secondary_review' => $secondaryReview,
             'unmatched' => $unmatched,
             'only_in_db' => $this->onlyInDatabase($enrollments, $usedEnrollmentIds),
-            'secondary_review' => $secondaryReview,
             'problems' => $problems,
             'applied' => $write ? $applied : 0,
             'would_add_secondary' => count(array_filter(
-                $secondaryReview,
+                $wouldAdd,
                 fn (array $row) => in_array($row['situation'], ['se agregaría', 'agregado'], true)
             )),
         ];
     }
 
     /**
-     * @param  array<string, string>  $row
-     * @param  array<int, true>  $protectedIds
-     */
-    private function pendingLowerReason(Student $student, array $row, string $studentCurp, array $protectedIds): ?string
-    {
-        $excelCurp = $this->usableTutorCurp((string) ($row['g_curp'] ?? ''), $studentCurp);
-        $current = $student->guardians->first(fn (Guardian $guardian) => (bool) ($guardian->pivot->is_primary ?? false));
-        $byCurp = null;
-        if ($excelCurp !== null) {
-            $byCurp = Guardian::query()->with('profile')->whereHas(
-                'profile',
-                fn ($query) => $query->where('national_id', $excelCurp)
-            )->first();
-        }
-
-        if ($byCurp && isset($protectedIds[(int) $byCurp->id])) {
-            return 'La CURP del tutor principal ya pertenece a un tutor de 1° o 2° ('.$this->personName($byCurp->profile).'). Solo se lista.';
-        }
-
-        if ($current && isset($protectedIds[(int) $current->id])) {
-            return 'El tutor principal actual también es tutor de 1° o 2° ('.$this->personName($current->profile).'). Solo se lista.';
-        }
-
-        return null;
-    }
-
-    /**
-     * @param  array<string, string>  $row
-     * @return array<string, mixed>
-     */
-    private function comparePrimary(Student $student, array $row, string $group, string $excelCurp): array
-    {
-        $current = $student->guardians->first(fn (Guardian $guardian) => (bool) ($guardian->pivot->is_primary ?? false));
-        $excel = $this->excelPrimarySnapshot($row);
-        if (! $current?->profile) {
-            return [
-                'excel_row' => $row['row'],
-                'group' => $group,
-                'student' => $this->personName($student->profile),
-                'db' => 'sin tutor principal',
-                'excel' => $excel,
-                'match' => 'no coinciden',
-                'diffs' => ['sin tutor principal en la base'],
-            ];
-        }
-
-        $diffs = [];
-        $dbName = $this->normalizeKey($this->personName($current->profile));
-        $excelName = $this->normalizeKey($this->excelPrimaryName($row));
-        if ($dbName !== $excelName) {
-            $diffs[] = 'nombre';
-        }
-        if (Curp::normalize((string) $current->profile->national_id) !== $excelCurp) {
-            $diffs[] = 'CURP';
-        }
-        $dbPhone = $this->digits((string) $current->profile->phone_number);
-        $excelPhone = $this->digits((string) ($row['phone'] ?? ''));
-        if ($dbPhone !== $excelPhone) {
-            $diffs[] = 'teléfono';
-        }
-        $dbKin = $this->normalizeKey((string) ($current->pivot->relationship ?? $current->Kinship ?? ''));
-        $excelKin = $this->normalizeKey((string) ($row['kinship'] ?? ''));
-        if ($dbKin !== $excelKin) {
-            $diffs[] = 'parentesco';
-        }
-
-        return [
-            'excel_row' => $row['row'],
-            'group' => $group,
-            'student' => $this->personName($student->profile),
-            'db' => $this->snapshot($current, $student),
-            'excel' => $excel,
-            'match' => $diffs === [] ? 'coinciden' : 'no coinciden',
-            'diffs' => $diffs,
-        ];
-    }
-
-    /**
-     * @param  array<string, string>  $row
-     * @return array<string, mixed>
-     */
-    private function compareAddress(Student $student, array $row, string $group): array
-    {
-        $address = $student->profile?->address;
-        $excel = $this->addressLine($row);
-        if (! $address) {
-            return [
-                'excel_row' => $row['row'],
-                'group' => $group,
-                'student' => $this->personName($student->profile),
-                'db' => 'sin domicilio',
-                'excel' => $excel !== '' ? $excel : 'sin domicilio en Excel',
-                'match' => 'no coinciden',
-                'diffs' => ['sin domicilio en la base'],
-            ];
-        }
-
-        $pairs = [
-            'tipo de vialidad' => [$this->normalizeKey((string) $address->street_type), $this->normalizeKey((string) ($row['street_type'] ?? ''))],
-            'calle' => [$this->normalizeKey((string) $address->street_name), $this->normalizeKey((string) ($row['street'] ?? ''))],
-            'número exterior' => [$this->normalizeKey((string) $address->house_number), $this->normalizeKey($this->present((string) ($row['exterior'] ?? '')) ?: 'SN')],
-            'interior' => [$this->normalizeKey((string) ($address->unit_number ?? '')), $this->normalizeKey((string) ($row['interior'] ?? ''))],
-            'tipo de asentamiento' => [$this->normalizeKey((string) $address->neighborhood_type), $this->normalizeKey((string) ($row['settlement_type'] ?? ''))],
-            'colonia' => [$this->normalizeKey((string) $address->neighborhood_name), $this->normalizeKey((string) ($row['settlement'] ?? ''))],
-            'municipio' => [$this->normalizeKey((string) $address->city), $this->normalizeKey((string) ($row['city'] ?? ''))],
-        ];
-        $diffs = [];
-        foreach ($pairs as $label => [$left, $right]) {
-            if ($left !== $right) {
-                $diffs[] = $label;
-            }
-        }
-
-        $dbLine = trim(implode(' ', array_filter([
-            $address->street_type,
-            $address->street_name,
-            'ext '.$address->house_number,
-            $address->unit_number ? 'int '.$address->unit_number : '',
-            $address->neighborhood_type,
-            $address->neighborhood_name,
-            $address->city,
-        ])));
-
-        return [
-            'excel_row' => $row['row'],
-            'group' => $group,
-            'student' => $this->personName($student->profile),
-            'db' => $dbLine,
-            'excel' => $excel,
-            'match' => $diffs === [] ? 'coinciden' : 'no coinciden',
-            'diffs' => $diffs,
-        ];
-    }
-
-    /**
-     * @param  array<string, string>  $row
-     * @return array<string, mixed>
-     */
-    private function missingCurpReport(Student $student, array $row, string $group, string $studentCurp): array
-    {
-        $rawCurp = trim((string) ($row['g_curp'] ?? ''));
-        $current = $student->guardians->first(fn (Guardian $guardian) => (bool) ($guardian->pivot->is_primary ?? false));
-        $excel = $this->excelPrimarySnapshot($row);
-        $db = $current?->profile ? $this->snapshot($current, $student) : 'sin tutor principal en la base';
-
-        $match = 'sin tutor en la base';
-        $diffs = [];
-        if ($current?->profile) {
-            $diffs = [];
-            if ($this->normalizeKey($this->personName($current->profile)) !== $this->normalizeKey($this->excelPrimaryName($row))) {
-                $diffs[] = 'nombre';
-            }
-            $dbPhone = $this->digits((string) $current->profile->phone_number);
-            $excelPhone = $this->digits((string) ($row['phone'] ?? ''));
-            if ($dbPhone !== $excelPhone) {
-                $diffs[] = 'teléfono';
-            }
-            $dbKin = $this->normalizeKey((string) ($current->pivot->relationship ?? $current->Kinship ?? ''));
-            $excelKin = $this->normalizeKey((string) ($row['kinship'] ?? ''));
-            if ($dbKin !== $excelKin) {
-                $diffs[] = 'parentesco';
-            }
-            $match = $diffs === [] ? 'coinciden (sin CURP en Excel)' : 'no coinciden';
-        }
-
-        return [
-            'excel_row' => $row['row'],
-            'group' => $group,
-            'student' => $this->personName($student->profile),
-            'curp' => $studentCurp,
-            'tutor' => $this->excelPrimaryName($row) !== '' ? $this->excelPrimaryName($row) : '—',
-            'phone' => $this->digits((string) ($row['phone'] ?? '')) ?? '—',
-            'kinship' => $this->present((string) ($row['kinship'] ?? '')) ?: '—',
-            'db' => $db,
-            'excel' => $excel,
-            'match' => $match,
-            'diffs' => $diffs,
-            'reason' => $rawCurp === ''
-                ? 'Sin CURP de tutor principal. No se agrega.'
-                : 'CURP de tutor inválida o igual a la del alumno ('.$rawCurp.'). No se agrega.',
-        ];
-    }
-
-    /**
      * @param  array<string, string>|null  $row
-     * @return array{report: array<string, mixed>, write?: callable}|null
+     * @return array{bucket: string, report: array<string, mixed>, write?: callable}
      */
-    private function planSecondary(?Student $student, ?array $row, string $group): ?array
+    private function planSecondary(Student $student, ?array $row, string $group): array
     {
-        $dbSecondary = $student ? $this->dbSecondaryLabel($student) : '';
-        $other = $student ? $this->otherTutorsLabel($student) : '';
+        $dbSecondary = $this->dbSecondaryLabel($student);
         $excel = $row !== null && $this->hasSecondary($row) ? $this->excelSecondarySnapshot($row) : '';
-
-        if ($dbSecondary === '' && $excel === '' && $other === '') {
-            return null;
-        }
-
-        $situation = match (true) {
-            $student === null => 'no está en 3°',
-            $dbSecondary !== '' => 'ya tiene',
-            $excel !== '' => 'se agregaría',
-            default => 'solo otros tutores',
-        };
-
-        $report = [
+        $baseReport = [
             'excel_row' => $row['row'] ?? '—',
             'group' => $group,
-            'student' => $student ? $this->personName($student->profile) : ($row['student_name'] ?? '—'),
+            'student' => $this->personName($student->profile),
             'db_secondary' => $dbSecondary !== '' ? $dbSecondary : 'no tiene',
             'excel_secondary' => $excel !== '' ? $excel : 'no viene en el Excel',
-            'other_tutors' => $other !== '' ? $other : '—',
-            'situation' => $situation,
+            'other_tutors' => $this->otherTutorsLabel($student) ?: '—',
+            'diffs' => [],
+            'reason' => '',
+            'situation' => '',
         ];
 
-        if ($situation !== 'se agregaría' || $student === null || $row === null) {
-            return ['report' => $report];
+        if ($dbSecondary !== '') {
+            $diffs = [];
+            if ($row !== null && $this->hasSecondary($row)) {
+                $diffs = $this->secondaryDiffs($student, $row);
+            }
+            $baseReport['diffs'] = $diffs;
+            $baseReport['situation'] = $diffs === [] ? 'ya tiene' : 'ya tiene (Excel difiere)';
+            $baseReport['reason'] = $diffs === []
+                ? 'El alumno ya tiene tutor secundario; no se modifica.'
+                : 'El alumno ya tiene tutor secundario; el Excel difiere ('.implode(', ', $diffs).'). No se toca.';
+
+            return ['bucket' => 'already_has', 'report' => $baseReport];
         }
 
+        if ($row === null || ! $this->hasSecondary($row)) {
+            $baseReport['situation'] = 'Excel sin secundario';
+            $baseReport['reason'] = 'No hay secundario en el Excel (o el alumno no aparece en Excel).';
+
+            return ['bucket' => 'excel_missing', 'report' => $baseReport];
+        }
+
+        $match = $this->matchExistingGuardian($row);
+        if ($match['status'] === 'ambiguous') {
+            $baseReport['situation'] = 'ambiguo';
+            $baseReport['reason'] = $match['reason'];
+
+            return ['bucket' => 'ambiguous', 'report' => $baseReport];
+        }
+
+        if ($match['status'] === 'blocked') {
+            $baseReport['situation'] = 'bloqueado por match';
+            $baseReport['reason'] = $match['reason'];
+            $baseReport['matched_guardian'] = $match['label'] ?? '';
+
+            return ['bucket' => 'blocked_match', 'report' => $baseReport];
+        }
+
+        $baseReport['situation'] = 'se agregaría';
+        $baseReport['reason'] = $match['status'] === 'exact'
+            ? 'Coincide con un tutor existente sin alumnos; se enlazaría.'
+            : 'Sin match; se crearía secundario nuevo.';
+
         return [
-            'report' => $report,
-            'write' => function () use ($student, $row) {
-                $this->addSecondary($student, $row);
+            'bucket' => 'would_add',
+            'report' => $baseReport,
+            'write' => function () use ($student, $row, $match) {
+                $this->addSecondary($student, $row, $match['guardian'] ?? null);
             },
         ];
     }
 
     /**
      * @param  array<string, string>  $row
+     * @return array{status: 'exact'|'create'|'blocked'|'ambiguous', reason: string, guardian?: Guardian|null, label?: string}
      */
-    private function addSecondary(Student $student, array $row): void
+    private function matchExistingGuardian(array $row): array
+    {
+        $nameKey = $this->normalizeKey($this->excelSecondaryName($row));
+        $phone = $this->digits((string) ($row['s_phone'] ?? ''));
+        $email = $this->normalizeEmail((string) ($row['s_email'] ?? ''));
+
+        if ($nameKey === '') {
+            return [
+                'status' => 'ambiguous',
+                'reason' => 'El secundario del Excel no trae nombre usable.',
+            ];
+        }
+
+        $byName = Guardian::query()
+            ->with(['profile', 'students'])
+            ->whereHas('profile', fn ($query) => $query->whereNotNull('first_name'))
+            ->get()
+            ->filter(function (Guardian $guardian) use ($nameKey) {
+                return $guardian->profile
+                    && $this->normalizeKey($this->personName($guardian->profile)) === $nameKey;
+            })
+            ->values();
+
+        // Name only in Excel: if anyone shares the name, do not invent; otherwise create.
+        if ($phone === null && $email === null) {
+            if ($byName->isNotEmpty()) {
+                return [
+                    'status' => 'ambiguous',
+                    'reason' => 'Solo hay nombre en Excel y ya existe alguien con ese nombre; sin teléfono/correo no se enlaza.',
+                ];
+            }
+
+            return [
+                'status' => 'create',
+                'reason' => 'Sin teléfono/correo y sin homónimo; se crearía secundario nuevo.',
+                'guardian' => null,
+            ];
+        }
+
+        $candidates = $byName->filter(function (Guardian $guardian) use ($phone, $email) {
+            $profile = $guardian->profile;
+            $phoneOk = $phone === null || $this->digits((string) $profile->phone_number) === $phone;
+            $emailOk = $email === null || $this->normalizeEmail((string) $profile->email) === $email;
+            if ($phone !== null && $email !== null) {
+                return $phoneOk && $emailOk;
+            }
+            if ($phone !== null) {
+                return $phoneOk;
+            }
+
+            return $emailOk;
+        })->values();
+
+        if ($candidates->isEmpty()) {
+            return [
+                'status' => 'create',
+                'reason' => 'Sin match; se crearía secundario nuevo.',
+                'guardian' => null,
+            ];
+        }
+
+        if ($candidates->count() > 1) {
+            return [
+                'status' => 'ambiguous',
+                'reason' => 'Hay varios tutores con el mismo nombre y teléfono/correo; no se enlaza automáticamente.',
+            ];
+        }
+
+        /** @var Guardian $matched */
+        $matched = $candidates->first();
+        if ($matched->students->isNotEmpty()) {
+            $labels = $matched->students
+                ->map(fn (Student $student) => $this->personName($student->profile))
+                ->filter()
+                ->implode(', ');
+
+            return [
+                'status' => 'blocked',
+                'reason' => 'Coincide con tutor ya ligado a otro(s) alumno(s)'
+                    .($labels !== '' ? ': '.$labels : '')
+                    .'. No se agrega.',
+                'guardian' => $matched,
+                'label' => $this->personName($matched->profile),
+            ];
+        }
+
+        return [
+            'status' => 'exact',
+            'reason' => 'Coincide con tutor existente sin alumnos.',
+            'guardian' => $matched,
+            'label' => $this->personName($matched->profile),
+        ];
+    }
+
+    /**
+     * @param  array<string, string>  $row
+     * @return list<string>
+     */
+    private function secondaryDiffs(Student $student, array $row): array
+    {
+        $current = $student->guardians->first(fn (Guardian $guardian) => (bool) ($guardian->pivot->is_secondary ?? false));
+        if (! $current?->profile) {
+            return [];
+        }
+
+        $diffs = [];
+        if ($this->normalizeKey($this->personName($current->profile)) !== $this->normalizeKey($this->excelSecondaryName($row))) {
+            $diffs[] = 'nombre';
+        }
+        $dbPhone = $this->digits((string) $current->profile->phone_number);
+        $excelPhone = $this->digits((string) ($row['s_phone'] ?? ''));
+        if ($excelPhone !== null && $dbPhone !== $excelPhone) {
+            $diffs[] = 'teléfono';
+        }
+        $excelEmail = $this->normalizeEmail((string) ($row['s_email'] ?? ''));
+        if ($excelEmail !== null && $this->normalizeEmail((string) $current->profile->email) !== $excelEmail) {
+            $diffs[] = 'correo';
+        }
+        $dbKin = $this->normalizeKey((string) ($current->pivot->relationship ?? $current->Kinship ?? ''));
+        $excelKin = $this->normalizeKey((string) ($row['s_kinship'] ?? ''));
+        if ($excelKin !== '' && $dbKin !== $excelKin) {
+            $diffs[] = 'parentesco';
+        }
+
+        return $diffs;
+    }
+
+    /**
+     * @param  array<string, string>  $row
+     */
+    private function addSecondary(Student $student, array $row, ?Guardian $existing): void
     {
         $student->loadMissing('guardians.profile');
         if ($student->guardians->contains(fn (Guardian $guardian) => (bool) ($guardian->pivot->is_secondary ?? false))) {
@@ -442,21 +410,10 @@ class MigrateThirdGradeFromDirectoryService
 
         $kinship = $this->present((string) ($row['s_kinship'] ?? ''));
         $phone = $this->digits((string) ($row['s_phone'] ?? ''));
-        $nameKey = $this->normalizeKey($this->excelSecondaryName($row));
-
-        $existing = null;
-        if ($nameKey !== '' && $phone !== null) {
-            $candidates = Guardian::query()->with('profile')->get()->filter(function (Guardian $guardian) use ($nameKey, $phone) {
-                return $this->normalizeKey($this->personName($guardian->profile)) === $nameKey
-                    && $this->digits((string) $guardian->profile?->phone_number) === $phone;
-            })->values();
-            if ($candidates->count() === 1) {
-                $existing = $candidates->first();
-            }
-        }
+        $email = $this->normalizeEmail((string) ($row['s_email'] ?? ''));
 
         if ($existing) {
-            $this->linkRole($student, $existing, primary: false, kinship: $kinship !== '' ? $kinship : null);
+            $this->linkRole($student, $existing, $kinship !== '' ? $kinship : null);
             $this->roles->normalizeRoles((int) $student->id);
 
             return;
@@ -468,28 +425,28 @@ class MigrateThirdGradeFromDirectoryService
             'second_last_name' => $this->present((string) $row['s_materno']) ?: null,
             'national_id' => SyncDirectoryDetailsService::unspecifiedCurp(),
             'phone_number' => $phone,
+            'email' => $email,
             'gender' => 'O',
         ]);
         $guardian = Guardian::query()->create([
             'profile_id' => $profile->id,
             'Kinship' => $kinship !== '' ? $kinship : null,
         ]);
-        $this->linkRole($student, $guardian, primary: false, kinship: $kinship !== '' ? $kinship : null);
+        $this->linkRole($student, $guardian, $kinship !== '' ? $kinship : null);
         $this->roles->normalizeRoles((int) $student->id);
     }
 
-    private function linkRole(Student $student, Guardian $guardian, bool $primary, ?string $kinship): void
+    private function linkRole(Student $student, Guardian $guardian, ?string $kinship): void
     {
-        $column = $primary ? 'is_primary' : 'is_secondary';
         DB::table('guardian_student')
             ->where('student_id', $student->id)
             ->where('guardian_id', '!=', $guardian->id)
-            ->update([$column => false]);
+            ->update(['is_secondary' => false]);
 
         $pivot = [
-            'is_primary' => $primary,
-            'is_secondary' => ! $primary,
-            'sort_order' => $primary ? 0 : 1,
+            'is_primary' => false,
+            'is_secondary' => true,
+            'sort_order' => 1,
         ];
         if ($kinship !== null) {
             $pivot['relationship'] = $kinship;
@@ -560,33 +517,6 @@ class MigrateThirdGradeFromDirectoryService
     }
 
     /**
-     * @param  list<int>  $gradeIds
-     * @return array<int, true>
-     */
-    private function protectedGuardianIds(int $yearId, array $gradeIds): array
-    {
-        if ($gradeIds === []) {
-            return [];
-        }
-
-        $ids = DB::table('guardian_student')
-            ->join('enrollments', 'enrollments.student_id', '=', 'guardian_student.student_id')
-            ->join('class_groups', 'class_groups.id', '=', 'enrollments.class_group_id')
-            ->where('enrollments.academic_year_id', $yearId)
-            ->where('enrollments.status', EnrollmentStatus::Active->value)
-            ->whereIn('class_groups.grade_level_id', $gradeIds)
-            ->distinct()
-            ->pluck('guardian_student.guardian_id');
-
-        $protected = [];
-        foreach ($ids as $id) {
-            $protected[(int) $id] = true;
-        }
-
-        return $protected;
-    }
-
-    /**
      * @return Collection<int, Enrollment>
      */
     private function enrollments(int $yearId, int $gradeId): Collection
@@ -595,7 +525,7 @@ class MigrateThirdGradeFromDirectoryService
             ->where('academic_year_id', $yearId)
             ->where('status', EnrollmentStatus::Active)
             ->whereHas('classGroup', fn ($query) => $query->where('grade_level_id', $gradeId))
-            ->with(['student.profile.address', 'student.guardians.profile', 'classGroup'])
+            ->with(['student.profile', 'student.guardians.profile', 'classGroup'])
             ->get()
             ->filter(fn (Enrollment $enrollment) => $enrollment->student?->profile)
             ->values();
@@ -632,25 +562,12 @@ class MigrateThirdGradeFromDirectoryService
                     'student_name' => $studentName,
                     'curp' => $curp,
                     'group' => $value('group'),
-                    'street_type' => $value('street_type'),
-                    'street' => $value('street'),
-                    'interior' => $value('interior'),
-                    'exterior' => $value('exterior'),
-                    'settlement_type' => $value('settlement_type'),
-                    'settlement' => $value('settlement'),
-                    'city' => $value('city'),
-                    'g_paterno' => $value('g_paterno'),
-                    'g_materno' => $value('g_materno'),
-                    'g_name' => $value('g_name'),
-                    'g_curp' => strtoupper(preg_replace('/\s+/', '', $value('g_curp')) ?? ''),
-                    'phone' => $value('phone'),
-                    'kinship' => $value('kinship'),
                     's_paterno' => $value('s_paterno'),
                     's_materno' => $value('s_materno'),
                     's_name' => $value('s_name'),
                     's_kinship' => $value('s_kinship'),
                     's_phone' => $value('s_phone'),
-                    'notes' => $value('notes'),
+                    's_email' => $value('s_email'),
                 ];
             }
 
@@ -697,7 +614,7 @@ class MigrateThirdGradeFromDirectoryService
                 }
             }
 
-            if (! isset($columns['curp'], $columns['phone'], $columns['street'], $columns['g_name'], $columns['s_name'])) {
+            if (! isset($columns['curp'], $columns['s_name'])) {
                 continue;
             }
 
@@ -755,30 +672,12 @@ class MigrateThirdGradeFromDirectoryService
                 $header === 'GRUPO' => 'group',
                 default => null,
             },
-            'address' => match (true) {
-                str_contains($header, 'NOMBRE DE LA VIALIDAD') => 'street',
-                $header === 'VIALIDAD' => 'street_type',
-                str_contains($header, 'INTERIOR') => 'interior',
-                str_contains($header, 'EXTERIOR') => 'exterior',
-                str_contains($header, 'NOMBRE DEL ASENTAMIENTO') => 'settlement',
-                $header === 'ASENTAMIENTO' => 'settlement_type',
-                str_contains($header, 'MUNICIPIO') => 'city',
-                default => null,
-            },
-            'primary' => match (true) {
-                str_contains($header, 'PATERNO') => 'g_paterno',
-                str_contains($header, 'MATERNO') => 'g_materno',
-                str_contains($header, 'CURP') => 'g_curp',
-                str_starts_with($header, 'NOMBRE') => 'g_name',
-                str_contains($header, 'PARENTESCO') => 'kinship',
-                str_contains($header, 'CONTACTO'), str_contains($header, 'TELEFONO') => 'phone',
-                default => null,
-            },
             'secondary' => match (true) {
                 str_contains($header, 'PATERNO') => 's_paterno',
                 str_contains($header, 'MATERNO') => 's_materno',
                 str_starts_with($header, 'NOMBRE') => 's_name',
                 str_contains($header, 'PARENTESCO') => 's_kinship',
+                str_contains($header, 'CORREO'), str_contains($header, 'EMAIL'), str_contains($header, 'MAIL') => 's_email',
                 str_contains($header, 'TELEFONO'), str_contains($header, 'CONTACTO') => 's_phone',
                 default => null,
             },
@@ -822,22 +721,6 @@ class MigrateThirdGradeFromDirectoryService
         return $value;
     }
 
-    private function usableTutorCurp(string $curp, string $studentCurp): ?string
-    {
-        $curp = Curp::normalize($curp);
-        if ($curp === '' || preg_match(Curp::PATTERN, $curp) !== 1) {
-            return null;
-        }
-        if ($studentCurp !== '' && $curp === $studentCurp) {
-            return null;
-        }
-        if (str_starts_with($curp, 'NO_ESPECIFICADO') || str_starts_with($curp, 'TUT')) {
-            return null;
-        }
-
-        return $curp;
-    }
-
     private function findGrade(string $number): ?GradeLevel
     {
         foreach ([$number.'°', $number.'º', $number.'??', $number.'.', $number] as $name) {
@@ -856,14 +739,6 @@ class MigrateThirdGradeFromDirectoryService
     /**
      * @param  array<string, string>  $row
      */
-    private function excelPrimaryName(array $row): string
-    {
-        return trim(preg_replace('/\s+/', ' ', ($row['g_name'] ?? '').' '.($row['g_paterno'] ?? '').' '.($row['g_materno'] ?? '')) ?? '');
-    }
-
-    /**
-     * @param  array<string, string>  $row
-     */
     private function excelSecondaryName(array $row): string
     {
         return trim(preg_replace(
@@ -876,42 +751,14 @@ class MigrateThirdGradeFromDirectoryService
     /**
      * @param  array<string, string>  $row
      */
-    private function excelPrimarySnapshot(array $row): string
-    {
-        return trim(implode(' | ', array_filter([
-            $this->excelPrimaryName($row) ?: 'sin nombre',
-            $this->usableTutorCurp((string) ($row['g_curp'] ?? ''), '') ?: 'sin CURP',
-            $this->digits((string) ($row['phone'] ?? '')) ?: 'sin tel',
-            $this->present((string) ($row['kinship'] ?? '')) ?: 'sin parentesco',
-        ])));
-    }
-
-    /**
-     * @param  array<string, string>  $row
-     */
     private function excelSecondarySnapshot(array $row): string
     {
         return trim(implode(' | ', array_filter([
             $this->excelSecondaryName($row) ?: 'sin nombre',
             'sin CURP',
             $this->digits((string) ($row['s_phone'] ?? '')) ?: 'sin tel',
+            $this->normalizeEmail((string) ($row['s_email'] ?? '')) ?: null,
             $this->present((string) ($row['s_kinship'] ?? '')) ?: 'sin parentesco',
-        ])));
-    }
-
-    /**
-     * @param  array<string, string>  $row
-     */
-    private function addressLine(array $row): string
-    {
-        return trim(implode(' ', array_filter([
-            $this->present((string) ($row['street_type'] ?? '')),
-            $this->present((string) ($row['street'] ?? '')),
-            $this->present((string) ($row['exterior'] ?? '')) !== '' ? 'ext '.$row['exterior'] : 'sin número exterior',
-            $this->present((string) ($row['interior'] ?? '')) !== '' ? 'int '.$row['interior'] : '',
-            $this->present((string) ($row['settlement_type'] ?? '')),
-            $this->present((string) ($row['settlement'] ?? '')),
-            $this->present((string) ($row['city'] ?? '')),
         ])));
     }
 
@@ -941,6 +788,16 @@ class MigrateThirdGradeFromDirectoryService
     private function normalizeKey(string $value): string
     {
         return preg_replace('/[^A-Z0-9]/', '', $this->headerKey($value)) ?? '';
+    }
+
+    private function normalizeEmail(string $value): ?string
+    {
+        $email = strtolower(trim($value));
+        if ($email === '' || ! filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            return null;
+        }
+
+        return $email;
     }
 
     private function digits(string $value): ?string

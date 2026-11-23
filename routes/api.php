@@ -599,6 +599,9 @@ Route::middleware(['auth:sanctum', 'verified'])->group(function () {
     Route::get('/guardians/{guardian}/linkage-report.pdf', [GuardianLinkageReportController::class, 'pdf'])
         ->whereNumber('guardian')
         ->middleware('permission:view students|edit students');
+    Route::get('/profiles/{profile}/linkage-report.pdf', [GuardianLinkageReportController::class, 'pdfForProfile'])
+        ->whereNumber('profile')
+        ->middleware('permission:view students|edit students');
 });
 
 /**

@@ -3,6 +3,7 @@
 namespace App\Services\Teachers;
 
 use App\Models\AcademicYear;
+use App\Models\Classroom;
 use App\Models\Schedule;
 use App\Models\SchoolClass;
 use App\Models\Teacher;
@@ -26,6 +27,49 @@ class TeacherClassService
             ->whereHas('classGroup', fn ($query) => $query->where('academic_year_id', $yearId))
             ->orderBy('id')
             ->get();
+    }
+
+    /**
+     * Clases (materia–grupo) asignadas al docente en un ciclo.
+     *
+     * @return Collection<int, SchoolClass>
+     */
+    public function forTeacher(Teacher $teacher, ?int $yearId = null): Collection
+    {
+        $yearId ??= AcademicYear::query()->where('is_active', true)->value('id');
+        if ($yearId === null) {
+            return new Collection;
+        }
+
+        return SchoolClass::query()
+            ->with(['subject', 'classGroup.gradeLevel', 'classGroup.academicYear', 'teacher.profile'])
+            ->where('teacher_id', $teacher->id)
+            ->whereHas('classGroup', fn ($query) => $query->where('academic_year_id', $yearId))
+            ->orderBy('id')
+            ->get();
+    }
+
+    /**
+     * Intenta mapear teachers.classroom (texto) a classrooms.id.
+     */
+    public function resolveClassroomId(?Teacher $teacher): ?int
+    {
+        $raw = is_string($teacher?->classroom) ? trim($teacher->classroom) : '';
+        if ($raw === '') {
+            return null;
+        }
+
+        $needle = mb_strtolower($raw);
+        $room = Classroom::query()->get()->first(function (Classroom $classroom) use ($needle, $raw) {
+            $name = mb_strtolower(trim($classroom->name));
+
+            return $name === $needle
+                || str_contains($name, $needle)
+                || str_contains($needle, $name)
+                || preg_match('/\b'.preg_quote($raw, '/').'\b/iu', $classroom->name);
+        });
+
+        return $room?->id;
     }
 
     /**

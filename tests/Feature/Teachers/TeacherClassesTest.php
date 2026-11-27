@@ -100,6 +100,39 @@ class TeacherClassesTest extends TestCase
         ])->assertStatus(422);
     }
 
+    public function test_index_lists_teacher_classes_for_schedule_builder(): void
+    {
+        $user = User::factory()->create();
+        foreach (['import schedules', 'view all schedules'] as $permission) {
+            Permission::findOrCreate($permission, 'web');
+            $user->givePermissionTo($permission);
+        }
+        Sanctum::actingAs($user);
+
+        $year = AcademicYear::factory()->create(['is_active' => true, 'year_start' => '2026', 'year_end' => '2027']);
+        $grade = GradeLevel::query()->create(['name' => '2°']);
+        $group = ClassGroup::query()->create([
+            'academic_year_id' => $year->id,
+            'grade_level_id' => $grade->id,
+            'name' => 'B',
+        ]);
+        $subject = Subject::query()->create(['name' => 'Matemáticas', 'code' => 'MAT']);
+        $teacher = $this->makeTeacher();
+        $teacher->update(['classroom' => 'Aula 12']);
+        $class = SchoolClass::query()->create([
+            'subject_id' => $subject->id,
+            'class_group_id' => $group->id,
+            'teacher_id' => $teacher->id,
+        ]);
+
+        $this->getJson("/api/teachers/{$teacher->id}/classes?academic_year_id={$year->id}")
+            ->assertOk()
+            ->assertJsonPath('data.classes.0.id', $class->id)
+            ->assertJsonPath('data.classes.0.subject', 'Matemáticas')
+            ->assertJsonPath('data.classes.0.group', 'B')
+            ->assertJsonPath('data.classroom_hint', 'Aula 12');
+    }
+
     private function actingEditor(): User
     {
         $user = User::factory()->create();

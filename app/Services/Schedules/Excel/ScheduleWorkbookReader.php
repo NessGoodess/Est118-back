@@ -16,7 +16,8 @@ class ScheduleWorkbookReader
 
     public const GRID_MAX_ROW = 50;
 
-    public const GRID_MAX_COL = 12;
+    /** Hasta col N: en docentes VIERNES va en la 14; en grupos PROFESORES/AULA en 13–14. */
+    public const GRID_MAX_COL = 16;
 
     public function load(string $path): Spreadsheet
     {

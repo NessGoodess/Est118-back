@@ -55,6 +55,7 @@ use App\Http\Controllers\students\GradeLevelController;
 use App\Http\Controllers\Access\AccountActivationController;
 use App\Http\Controllers\Access\ProfileAccessInviteController;
 use App\Http\Controllers\Access\ProfileAccessLinkController;
+use App\Http\Controllers\Schedules\ClassGroupClassController;
 use App\Http\Controllers\Teachers\TeacherClassController;
 use App\Http\Controllers\Teachers\TeacherController;
 use App\Http\Controllers\Teachers\TeacherPhotoController;
@@ -113,6 +114,11 @@ Route::group(['middleware' => ['auth:sanctum', 'verified']], function () {
     Route::delete('/schedules/{schedule}', [ScheduleController::class, 'destroy']);
     Route::post('/schedules/publish', [ScheduleController::class, 'publish']);
     Route::post('/schedules/import', [ScheduleImportController::class, 'store']);
+
+    Route::get('/class-groups/{classGroup}/classes', [ClassGroupClassController::class, 'index'])
+        ->whereNumber('classGroup');
+    Route::put('/class-groups/{classGroup}/classes', [ClassGroupClassController::class, 'sync'])
+        ->whereNumber('classGroup');
 
     Route::get('/subjects', [SubjectController::class, 'index']);
     Route::post('/subjects', [SubjectController::class, 'store']);
@@ -733,6 +739,9 @@ Route::prefix('teachers')->middleware('auth:sanctum', 'verified')->group(functio
     Route::patch('/{teacher}/status', [TeacherController::class, 'status'])
         ->whereNumber('teacher')
         ->middleware('permission:delete teachers');
+    Route::get('/{teacher}/classes', [TeacherClassController::class, 'index'])
+        ->whereNumber('teacher')
+        ->middleware('permission:view teachers|edit teachers|import schedules|view all schedules');
     Route::put('/{teacher}/classes', [TeacherClassController::class, 'sync'])
         ->whereNumber('teacher')
         ->middleware('permission:edit teachers');

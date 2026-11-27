@@ -232,11 +232,13 @@ class ScheduleController extends Controller
         $data = $request->validate([
             'academic_year_id' => ['required', 'integer', 'exists:academic_years,id'],
             'class_group_id' => ['nullable', 'integer', 'exists:class_groups,id'],
+            'teacher_id' => ['nullable', 'integer', 'exists:teachers,id'],
         ]);
 
         $count = $this->manual->publish(
             (int) $data['academic_year_id'],
             isset($data['class_group_id']) ? (int) $data['class_group_id'] : null,
+            isset($data['teacher_id']) ? (int) $data['teacher_id'] : null,
         );
 
         return response()->json([
@@ -260,7 +262,11 @@ class ScheduleController extends Controller
         $groupId = (int) $data['class_group_id'];
 
         $schoolClasses = SchoolClass::query()
-            ->with(['subject:id,name,code'])
+            ->with([
+                'subject:id,name,code',
+                'teacher:id,profile_id,classroom',
+                'teacher.profile:id,first_name,last_name,second_last_name',
+            ])
             ->where('class_group_id', $groupId)
             ->orderBy('id')
             ->get()
@@ -268,7 +274,15 @@ class ScheduleController extends Controller
                 'id' => $sc->id,
                 'subject_id' => $sc->subject_id,
                 'subject' => $sc->subject?->name,
+                'subject_code' => $sc->subject?->code,
+                'class_group_id' => $sc->class_group_id,
                 'teacher_id' => $sc->teacher_id,
+                'teacher_name' => $sc->teacher?->profile?->fullName(),
+                'classroom_hint' => is_string($sc->teacher?->classroom) && trim((string) $sc->teacher->classroom) !== ''
+                    ? trim((string) $sc->teacher->classroom)
+                    : null,
+                'is_tecnologia' => $sc->subject?->code === 'TECNOLOGIA'
+                    || str_contains(mb_strtolower((string) $sc->subject?->name), 'tecno'),
             ])
             ->values()
             ->all();

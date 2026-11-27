@@ -31,6 +31,28 @@ class TeacherClassController extends Controller
         ]);
     }
 
+    public function index(Request $request, Teacher $teacher): JsonResponse
+    {
+        $yearId = $request->query('academic_year_id');
+        $classes = $this->classes->forTeacher(
+            $teacher,
+            $yearId !== null ? (int) $yearId : null,
+        );
+
+        $classroomId = $this->classes->resolveClassroomId($teacher);
+
+        return response()->json([
+            'success' => true,
+            'data' => [
+                'classes' => TeacherClassOptionResource::collection($classes)->resolve(),
+                'classroom_id' => $classroomId,
+                'classroom_hint' => is_string($teacher->classroom) && trim($teacher->classroom) !== ''
+                    ? trim($teacher->classroom)
+                    : null,
+            ],
+        ]);
+    }
+
     public function sync(SyncTeacherClassesRequest $request, Teacher $teacher): JsonResponse
     {
         try {

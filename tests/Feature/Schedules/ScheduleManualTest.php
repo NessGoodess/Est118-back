@@ -191,6 +191,83 @@ class ScheduleManualTest extends TestCase
         ])->assertStatus(422);
     }
 
+    public function test_assign_from_teacher_class_detects_teacher_conflict(): void
+    {
+        $ctx = $this->seedContext();
+        $grade = GradeLevel::create(['name' => '2°']);
+        $otherGroup = ClassGroup::create([
+            'academic_year_id' => $ctx['year']->id,
+            'grade_level_id' => $grade->id,
+            'name' => 'B',
+        ]);
+        $otherSubject = Subject::query()->firstOrCreate(
+            ['code' => 'HISTORIA'],
+            ['name' => 'Historia', 'weekly_hours' => 3]
+        );
+        $otherClass = SchoolClass::create([
+            'subject_id' => $otherSubject->id,
+            'class_group_id' => $otherGroup->id,
+            'teacher_id' => $ctx['teacher']->id,
+        ]);
+
+        Schedule::create([
+            'school_class_id' => $ctx['schoolClass']->id,
+            'teacher_id' => $ctx['teacher']->id,
+            'day' => 'Martes',
+            'start_time' => '08:40:00',
+            'end_time' => '09:30:00',
+            'schedule_type' => 'regular',
+            'status' => 'draft',
+        ]);
+
+        $user = User::factory()->create();
+        $this->grant($user, ['import schedules', 'view all schedules']);
+        Sanctum::actingAs($user);
+
+        $this->postJson('/api/schedules', [
+            'academic_year_id' => $ctx['year']->id,
+            'class_group_id' => $otherGroup->id,
+            'school_class_id' => $otherClass->id,
+            'subject_id' => $otherSubject->id,
+            'teacher_id' => $ctx['teacher']->id,
+            'day' => 'Martes',
+            'start_time' => '08:40:00',
+            'end_time' => '09:30:00',
+            'schedule_type' => 'regular',
+            'status' => 'draft',
+        ])->assertStatus(422);
+
+        $this->assertSame(1, Schedule::query()->where('teacher_id', $ctx['teacher']->id)->count());
+        $this->assertDatabaseMissing('schedules', [
+            'school_class_id' => $otherClass->id,
+            'day' => 'Martes',
+        ]);
+    }
+
+    public function test_create_from_school_class_requires_resolved_class(): void
+    {
+        $ctx = $this->seedContext();
+        $user = User::factory()->create();
+        $this->grant($user, ['import schedules', 'view all schedules']);
+        Sanctum::actingAs($user);
+
+        $ok = $this->postJson('/api/schedules', [
+            'academic_year_id' => $ctx['year']->id,
+            'school_class_id' => $ctx['schoolClass']->id,
+            'teacher_id' => $ctx['teacher']->id,
+            'day' => 'Jueves',
+            'start_time' => '10:00:00',
+            'end_time' => '10:50:00',
+            'schedule_type' => 'regular',
+            'status' => 'draft',
+        ]);
+
+        $ok->assertCreated()
+            ->assertJsonPath('schedule.school_class_id', $ctx['schoolClass']->id);
+
+        $this->assertNotNull($ok->json('schedule.school_class_id'));
+    }
+
     /**
      * @param  list<string>  $names
      */

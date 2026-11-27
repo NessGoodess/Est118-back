@@ -108,12 +108,13 @@ class ScheduleManualService
         $schedule->delete();
     }
 
-    public function publish(int $academicYearId, ?int $classGroupId = null): int
+    public function publish(int $academicYearId, ?int $classGroupId = null, ?int $teacherId = null): int
     {
         AcademicYear::query()->findOrFail($academicYearId);
 
         return Schedule::query()
             ->where('status', 'draft')
+            ->when($teacherId !== null, fn ($q) => $q->where('teacher_id', $teacherId))
             ->whereHas(
                 'schoolClass.classGroup',
                 function ($q) use ($academicYearId, $classGroupId) {

@@ -74,6 +74,8 @@ class StudentDetailResource extends JsonResource
             ] : null,
             'current_enrollment' => $currentEnrollment ? [
                 'enrollment_id' => $currentEnrollment->id,
+                'class_group_id' => $currentEnrollment->class_group_id,
+                'academic_year_id' => optional($currentEnrollment->classGroup)->academic_year_id,
                 'grade_level' => optional($currentEnrollment->classGroup?->gradeLevel)->name,
                 'class_group' => optional($currentEnrollment->classGroup)->name,
                 'academic_year' => optional($currentEnrollment->classGroup?->academicYear)->description,

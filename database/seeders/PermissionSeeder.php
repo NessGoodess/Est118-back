@@ -46,6 +46,24 @@ class PermissionSeeder extends Seeder
             'view group schedules',
         ]);
 
+        $prefecturaRole = Role::findOrCreate('prefectura', 'web');
+        $prefecturaRole->syncPermissions([
+            'view general attendance',
+            'view bell schedule',
+            'manage bell schedule',
+            'run bell kiosk',
+        ]);
+
+        $generalAttendanceRoles = Role::query()
+            ->whereHas('permissions', fn ($query) => $query->where('name', 'view general attendance'))
+            ->get();
+        foreach ($generalAttendanceRoles as $role) {
+            $role->givePermissionTo([
+                'view bell schedule',
+                'run bell kiosk',
+            ]);
+        }
+
         $adminRole->syncPermissions(Permission::all());
 
         // Roles that managed the whole pre-enrollment flow before the split
@@ -181,6 +199,9 @@ class PermissionSeeder extends Seeder
             'view group schedules',
             'view all schedules',
             'import schedules',
+            'view bell schedule',
+            'manage bell schedule',
+            'run bell kiosk',
             'view reports',
 
             // Announcements

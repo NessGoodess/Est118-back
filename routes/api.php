@@ -12,6 +12,9 @@ use App\Http\Controllers\Admission\PreEnrollmentExportController;
 use App\Http\Controllers\AnnouncementController;
 use App\Http\Controllers\AttendanceController;
 use App\Http\Controllers\AttendanceSettingsController;
+use App\Http\Controllers\Bells\BellAudioController;
+use App\Http\Controllers\Bells\BellKioskController;
+use App\Http\Controllers\Bells\BellScheduleController;
 use App\Http\Controllers\Auth\ChangePasswordController;
 use App\Http\Controllers\Content\EventController;
 use App\Http\Controllers\Content\GalleryController;
@@ -114,6 +117,17 @@ Route::group(['middleware' => ['auth:sanctum', 'verified']], function () {
     Route::delete('/schedules/{schedule}', [ScheduleController::class, 'destroy']);
     Route::post('/schedules/publish', [ScheduleController::class, 'publish']);
     Route::post('/schedules/import', [ScheduleImportController::class, 'store']);
+
+    Route::get('/bell-schedules', [BellScheduleController::class, 'show']);
+    Route::put('/bell-schedules', [BellScheduleController::class, 'update']);
+    Route::post('/bell-schedules/suggest', [BellScheduleController::class, 'suggest']);
+    Route::get('/bell-audio', [BellAudioController::class, 'index']);
+    Route::post('/bell-audio', [BellAudioController::class, 'store']);
+    Route::delete('/bell-audio/{bellAudio}', [BellAudioController::class, 'destroy'])
+        ->whereNumber('bellAudio');
+    Route::get('/bell-audio/{bellAudio}/stream', [BellAudioController::class, 'stream'])
+        ->whereNumber('bellAudio');
+    Route::get('/bell-kiosk/today', [BellKioskController::class, 'today']);
 
     Route::get('/class-groups/{classGroup}/classes', [ClassGroupClassController::class, 'index'])
         ->whereNumber('classGroup');

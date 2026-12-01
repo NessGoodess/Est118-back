@@ -74,9 +74,16 @@ class CredentialPrintController extends Controller
         ]);
     }
 
-    public function pending(): JsonResponse
+    public function pending(Request $request): JsonResponse
     {
-        $groups = $this->cards->pending()->map(function (array $group) {
+        $data = $request->validate([
+            'kind' => ['sometimes', 'nullable', Rule::in(['students', 'teachers', 'staff', 'guardians'])],
+        ]);
+        $kind = isset($data['kind']) && $data['kind'] !== ''
+            ? CredentialHolderKind::from((string) $data['kind'])
+            : null;
+
+        $groups = $this->cards->pending($kind)->map(function (array $group) {
             return [
                 'batch_uuid' => $group['batch_uuid'],
                 'strategy' => $group['strategy'],

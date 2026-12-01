@@ -185,6 +185,34 @@ class PersonCredentialPrintTest extends TestCase
         $this->getJson('/api/credential-prints/pending')->assertOk();
     }
 
+    public function test_pending_filters_by_holder_kind(): void
+    {
+        $this->design('staff', 'double');
+        $staff = $this->staff('ROSA', 'PEREZ', 'Secretaria', 'Administración');
+
+        $create = $this->postJson('/api/credential-prints/people', [
+            'kind' => 'staff',
+            'ids' => [$staff->id],
+        ])->assertStatus(202);
+
+        $job = PrintJob::query()->sole();
+        app(PrintJobService::class)->markCompleted($job);
+
+        $this->getJson('/api/credential-prints/pending?kind=staff')
+            ->assertOk()
+            ->assertJsonPath('data.0.pending_count', 1)
+            ->assertJsonPath('data.0.batch_uuid', $create->json('data.batch_uuid'))
+            ->assertJsonPath('data.0.cards.0.kind', 'staff');
+
+        $this->getJson('/api/credential-prints/pending?kind=students')
+            ->assertOk()
+            ->assertJsonCount(0, 'data');
+
+        $this->getJson('/api/credential-prints/pending?kind=teachers')
+            ->assertOk()
+            ->assertJsonCount(0, 'data');
+    }
+
     public function test_print_credentials_permission_is_required(): void
     {
         $this->authUser(['view students', 'edit students']);

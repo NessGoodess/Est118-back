@@ -467,22 +467,23 @@ class CredentialPrintService
     /**
      * @return Collection<int, array<string, mixed>>
      */
-    public function pending(): Collection
+    public function pending(?CredentialHolderKind $kind = null): Collection
     {
-        $cards = $this->cardsWithRelations(
-            CredentialPrint::query()
-                ->whereNull('discarded_at')
-                ->where(function ($q) {
-                    $q->where(function ($inner) {
-                        $inner->where('front_status', CredentialSideStatus::Pending);
-                    })->orWhere(function ($inner) {
-                        $inner->where('front_status', CredentialSideStatus::Printed)
-                            ->where('back_status', CredentialSideStatus::Pending);
-                    });
-                })
-                ->orderBy('id')
-                ->get()
-        );
+        $query = CredentialPrint::query()
+            ->whereNull('discarded_at')
+            ->where(function ($q) {
+                $q->where(function ($inner) {
+                    $inner->where('front_status', CredentialSideStatus::Pending);
+                })->orWhere(function ($inner) {
+                    $inner->where('front_status', CredentialSideStatus::Printed)
+                        ->where('back_status', CredentialSideStatus::Pending);
+                });
+            });
+        if ($kind) {
+            $query->where('kind', $kind);
+        }
+
+        $cards = $this->cardsWithRelations($query->orderBy('id')->get());
 
         $withoutActive = $cards->filter(fn (CredentialPrint $card) => $card->activeJob() === null);
 

@@ -27,6 +27,7 @@ class CredentialReprintRequestController extends Controller
             'search' => ['nullable', 'string', 'max:120'],
             'student_id' => ['nullable', 'integer'],
             'class_group_id' => ['nullable', 'integer', 'exists:class_groups,id'],
+            'academic_year_id' => ['nullable', 'integer', 'exists:academic_years,id'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
             'page' => ['nullable', 'integer', 'min:1'],
         ]);
@@ -105,27 +106,6 @@ class CredentialReprintRequestController extends Controller
         return response()->json(['success' => true, 'data' => $this->serialize($updated)]);
     }
 
-    public function registerPayment(Request $request, CredentialReprintRequest $reprintRequest): JsonResponse
-    {
-        $data = $request->validate([
-            'folio' => ['nullable', 'string', 'max:64'],
-            'amount' => ['nullable', 'numeric', 'min:0', 'max:99999'],
-        ]);
-
-        $updated = $this->logPrintAction(
-            'registrar pago de reimpresión',
-            ['request_uuid' => $reprintRequest->uuid] + $data,
-            fn () => $this->requests->registerPayment(
-                $reprintRequest,
-                $request->user(),
-                $data['folio'] ?? null,
-                isset($data['amount']) ? (float) $data['amount'] : null
-            )
-        );
-
-        return response()->json(['success' => true, 'data' => $this->serialize($updated)]);
-    }
-
     public function cancel(Request $request, CredentialReprintRequest $reprintRequest): JsonResponse
     {
         $updated = $this->logPrintAction(
@@ -161,15 +141,10 @@ class CredentialReprintRequestController extends Controller
             'requester_relation' => $r->requester_relation,
             'requester_name' => $r->requester_name,
             'status' => $r->status->value,
-            'is_chargeable' => $r->is_chargeable,
             'requested_by_name' => $r->requester?->name,
             'reviewed_by_name' => $r->reviewer?->name,
             'reviewed_at' => $r->reviewed_at?->toIso8601String(),
             'reject_reason' => $r->reject_reason,
-            'paid_by_name' => $r->payer?->name,
-            'paid_at' => $r->paid_at?->toIso8601String(),
-            'payment_folio' => $r->payment_folio,
-            'payment_amount' => $r->payment_amount !== null ? (float) $r->payment_amount : null,
             'credential_print_id' => $r->credential_print_id,
             'printed_at' => $r->printed_at?->toIso8601String(),
             'created_at' => $r->created_at?->toIso8601String(),

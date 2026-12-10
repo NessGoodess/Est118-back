@@ -67,9 +67,13 @@ class NfcAssignmentController extends Controller
         }
         $ids = array_values(array_unique(array_map('intval', (array) $ids)));
 
+        $yearId = $request->validate([
+            'academic_year_id' => ['nullable', 'integer', 'exists:academic_years,id'],
+        ])['academic_year_id'] ?? null;
+
         return response()->json([
             'success' => true,
-            'data' => $this->assignments->latestByStudents($ids),
+            'data' => $this->assignments->latestByStudents($ids, $yearId ? (int) $yearId : null),
         ]);
     }
 

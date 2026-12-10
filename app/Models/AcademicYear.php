@@ -53,6 +53,13 @@ class AcademicYear extends Model
         return $this->hasMany(WorkshopEnrollment::class);
     }
 
+    public static function activeId(): ?int
+    {
+        $id = static::query()->where('is_active', true)->value('id');
+
+        return $id ? (int) $id : null;
+    }
+
     public static function rangesOverlap(
         string $startsOn,
         string $endsOn,

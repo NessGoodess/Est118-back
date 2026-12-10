@@ -5,7 +5,6 @@ namespace App\Enums;
 enum CredentialReprintStatus: string
 {
     case Pending = 'pending';
-    case AwaitingPayment = 'awaiting_payment';
     case ReadyToPrint = 'ready_to_print';
     case Queued = 'queued';
     case Printed = 'printed';
@@ -15,7 +14,7 @@ enum CredentialReprintStatus: string
     /** @return array<int, self> */
     public static function open(): array
     {
-        return [self::Pending, self::AwaitingPayment, self::ReadyToPrint, self::Queued];
+        return [self::Pending, self::ReadyToPrint, self::Queued];
     }
 
     public function isOpen(): bool

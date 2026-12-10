@@ -7,6 +7,7 @@ use App\Enums\WorkshopEnrollmentStatus;
 use App\Models\AcademicYear;
 use App\Models\Address;
 use App\Models\ClassGroup;
+use App\Models\CredentialReprintRequest;
 use App\Models\Enrollment;
 use App\Models\Student;
 use Carbon\Carbon;
@@ -78,14 +79,25 @@ class CredentialPrintingService
     {
         $classGroup->loadMissing(['gradeLevel', 'academicYear']);
         $canSeePhotos = $this->viewerCanSeePhotos();
+        $enrollments = $this->activeEnrollments($classGroup);
+        $yearId = (int) $classGroup->academic_year_id;
+        $studentIds = $enrollments->pluck('student_id')->filter()->unique()->map(fn ($id) => (int) $id)->all();
+        $reprintCounts = $yearId && $studentIds !== []
+            ? CredentialReprintRequest::printedCounts($yearId, $studentIds)
+            : [];
 
         $rows = [];
-        foreach ($this->activeEnrollments($classGroup) as $enrollment) {
+        foreach ($enrollments as $enrollment) {
             $student = $enrollment->student;
             if (! $student || ! $student->profile) {
                 continue;
             }
-            $rows[] = $this->buildRow($student, $classGroup, $canSeePhotos);
+            $rows[] = $this->buildRow(
+                $student,
+                $classGroup,
+                $canSeePhotos,
+                (int) ($reprintCounts[$student->id] ?? 0)
+            );
         }
 
         return [
@@ -103,7 +115,7 @@ class CredentialPrintingService
     /**
      * @return array<string, mixed>
      */
-    public function buildRow(Student $student, ClassGroup $classGroup, ?bool $canSeePhotos = null): array
+    public function buildRow(Student $student, ClassGroup $classGroup, ?bool $canSeePhotos = null, ?int $printedReprints = null): array
     {
         $canSeePhotos ??= $this->viewerCanSeePhotos();
         $profile = $student->profile;
@@ -145,6 +157,21 @@ class CredentialPrintingService
         $tracking = $student->credentialTrackings
             ->firstWhere('academic_year_id', $classGroup->academic_year_id);
 
+        $storedCount = $tracking ? (int) $tracking->replacement_count : 0;
+        $replacementCount = $printedReprints ?? $storedCount;
+        if (
+            $printedReprints !== null
+            && $printedReprints !== $storedCount
+            && $classGroup->academic_year_id
+            && ($tracking || $printedReprints > 0)
+        ) {
+            CredentialReprintRequest::persistReplacementCount(
+                (int) $student->id,
+                (int) $classGroup->academic_year_id,
+                $printedReprints
+            );
+        }
+
         $trackingPayload = $tracking ? [
             'credential_printed' => $tracking->credential_printed,
             'nfc_ready' => $tracking->nfc_ready,
@@ -152,8 +179,8 @@ class CredentialPrintingService
             'paid' => $tracking->paid,
             'delivered' => $tracking->delivered,
             'lost' => $tracking->lost,
-            'replacement_count' => (int) $tracking->replacement_count,
-        ] : self::EMPTY_TRACKING;
+            'replacement_count' => $replacementCount,
+        ] : array_merge(self::EMPTY_TRACKING, ['replacement_count' => $replacementCount]);
 
         return [
             'student_id' => $student->id,

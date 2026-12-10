@@ -7,6 +7,7 @@ use App\Enums\EnrollmentStatus;
 use App\Enums\PrintBatchStrategy;
 use App\Enums\PrintJobStatus;
 use App\Jobs\RenderStudentCardJob;
+use App\Models\AcademicYear;
 use App\Models\CardDesign;
 use App\Models\CredentialPrint;
 use App\Models\Guardian;
@@ -323,15 +324,17 @@ class PrintJobService
      * @param  array<int, int>  $studentIds
      * @return array<int, PrintJob>
      */
-    public function latestByStudentIds(array $studentIds): array
+    public function latestByStudentIds(array $studentIds, ?int $yearId = null): array
     {
         $studentIds = array_values(array_unique(array_map('intval', $studentIds)));
-        if ($studentIds === []) {
+        $yearId = $yearId ?: AcademicYear::activeId();
+        if ($studentIds === [] || ! $yearId) {
             return [];
         }
 
         $jobs = PrintJob::query()
             ->whereIn('student_id', $studentIds)
+            ->where('academic_year_id', $yearId)
             ->orderByDesc('id')
             ->get();
 

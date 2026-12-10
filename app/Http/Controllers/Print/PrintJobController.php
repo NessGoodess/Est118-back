@@ -124,7 +124,8 @@ class PrintJobController extends Controller
             ? $raw
             : preg_split('/\s*,\s*/', (string) $raw, -1, PREG_SPLIT_NO_EMPTY);
 
-        $latest = $this->printJobs->latestByStudentIds($ids);
+        $yearId = $this->queryAcademicYearId($request);
+        $latest = $this->printJobs->latestByStudentIds($ids, $yearId);
         $data = [];
         foreach ($latest as $studentId => $job) {
             $data[(string) $studentId] = $this->serialize($job);
@@ -330,5 +331,14 @@ class PrintJobController extends Controller
         ]);
 
         return CredentialPrintController::serializeJob($job);
+    }
+
+    private function queryAcademicYearId(Request $request): ?int
+    {
+        $id = $request->validate([
+            'academic_year_id' => ['nullable', 'integer', 'exists:academic_years,id'],
+        ])['academic_year_id'] ?? null;
+
+        return $id ? (int) $id : null;
     }
 }

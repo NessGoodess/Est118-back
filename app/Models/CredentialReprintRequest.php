@@ -111,6 +111,7 @@ class CredentialReprintRequest extends Model
 
         $request = self::query()
             ->where('student_id', $card->student_id)
+            ->where('academic_year_id', $card->academic_year_id)
             ->where('status', CredentialReprintStatus::ReadyToPrint)
             ->whereNull('credential_print_id')
             ->first();
@@ -137,6 +138,7 @@ class CredentialReprintRequest extends Model
                 'status' => CredentialReprintStatus::Printed,
                 'printed_at' => $card->completed_at,
             ]);
+            self::persistReplacementCount((int) $request->student_id, (int) $request->academic_year_id);
 
             return;
         }
@@ -147,5 +149,75 @@ class CredentialReprintRequest extends Model
                 'credential_print_id' => null,
             ]);
         }
+    }
+
+    /**
+     * Printed reprints per student in a cycle.
+     *
+     * @param  array<int, int>  $studentIds
+     * @return array<int, int>
+     */
+    public static function printedCounts(int $yearId, array $studentIds = []): array
+    {
+        $query = self::query()
+            ->selectRaw('student_id, count(*) as total')
+            ->where('academic_year_id', $yearId)
+            ->where('status', CredentialReprintStatus::Printed)
+            ->whereNotNull('student_id')
+            ->groupBy('student_id');
+
+        if ($studentIds !== []) {
+            $query->whereIn('student_id', $studentIds);
+        }
+
+        return $query->pluck('total', 'student_id')
+            ->mapWithKeys(fn ($total, $studentId) => [(int) $studentId => (int) $total])
+            ->all();
+    }
+
+    public static function persistReplacementCount(int $studentId, int $yearId, ?int $count = null): int
+    {
+        if (! $studentId || ! $yearId) {
+            return 0;
+        }
+
+        $count ??= (int) self::query()
+            ->where('student_id', $studentId)
+            ->where('academic_year_id', $yearId)
+            ->where('status', CredentialReprintStatus::Printed)
+            ->count();
+
+        StudentCredentialTracking::query()->updateOrCreate(
+            [
+                'student_id' => $studentId,
+                'academic_year_id' => $yearId,
+            ],
+            ['replacement_count' => $count]
+        );
+
+        return $count;
+    }
+
+    /** Rewrite tracking.replacement_count from already-printed reprint requests. */
+    public static function backfillReplacementCounts(?int $yearId = null): int
+    {
+        $query = self::query()
+            ->selectRaw('student_id, academic_year_id, count(*) as total')
+            ->where('status', CredentialReprintStatus::Printed)
+            ->whereNotNull('student_id')
+            ->whereNotNull('academic_year_id')
+            ->groupBy('student_id', 'academic_year_id');
+
+        if ($yearId) {
+            $query->where('academic_year_id', $yearId);
+        }
+
+        $written = 0;
+        foreach ($query->get() as $row) {
+            self::persistReplacementCount((int) $row->student_id, (int) $row->academic_year_id, (int) $row->total);
+            $written++;
+        }
+
+        return $written;
     }
 }

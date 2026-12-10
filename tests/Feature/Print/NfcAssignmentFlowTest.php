@@ -170,6 +170,41 @@ class NfcAssignmentFlowTest extends TestCase
         );
     }
 
+    public function test_latest_by_students_is_scoped_to_the_academic_year(): void
+    {
+        $ana = $this->makeStudent('RIVE140199MOCRRNA8', 'Ana', 'Ciclo');
+        $this->enroll($ana);
+
+        $past = AcademicYear::factory()->create([
+            'is_active' => false,
+            'year_start' => '2025',
+            'year_end' => '2026',
+            'starts_on' => '2025-08-01',
+            'ends_on' => '2026-07-31',
+        ]);
+
+        $pastJob = NfcAssignments::query()->create([
+            'student_id' => $ana->id,
+            'academic_year_id' => $past->id,
+            'action' => NfcAssignments::ACTION_ASSIGN,
+            'status' => NfcAssignments::STATUS_COMPLETED,
+            'expected_credential_id' => $ana->profile->national_id,
+            'created_by' => $this->user->id,
+            'completed_at' => now(),
+        ]);
+
+        $this->assertSame(
+            [],
+            $this->getJson('/api/nfc-assignments/latest-by-students?student_ids='.$ana->id)
+                ->assertOk()
+                ->json('data')
+        );
+
+        $this->getJson('/api/nfc-assignments/latest-by-students?student_ids='.$ana->id.'&academic_year_id='.$past->id)
+            ->assertOk()
+            ->assertJsonPath('data.'.$ana->id.'.job_id', $pastJob->uuid);
+    }
+
     public function test_each_state_change_is_broadcast_to_the_panel(): void
     {
         Event::fake([NfcAssignmentUpdated::class]);

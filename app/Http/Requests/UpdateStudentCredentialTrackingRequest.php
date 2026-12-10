@@ -12,8 +12,9 @@ class UpdateStudentCredentialTrackingRequest extends FormRequest
     }
 
     /**
-     * Delivery staff may only update payment / handoff flags.
-     * Impresa, NFC, listo and repuesto # are written by print/NFC/reprint services.
+     * Delivery staff may only update paid, delivered and lost.
+     * Impresa, NFC and listo are written by print/NFC services.
+     * Repuesto # is the count of printed reprint requests for that student and cycle.
      */
     public function rules(): array
     {

@@ -268,7 +268,7 @@ Route::middleware(['auth:sanctum', 'verified'])->group(function () {
         ->middleware('permission:view students|print credentials');
 
     Route::prefix('credential-reprint-requests')->group(function () {
-        $viewers = 'permission:request credential reprints|approve credential reprints|register credential payments|edit students';
+        $viewers = 'permission:request credential reprints|approve credential reprints|edit students';
         Route::get('/', [CredentialReprintRequestController::class, 'index'])->middleware($viewers);
         Route::get('/summary', [CredentialReprintRequestController::class, 'summary'])->middleware($viewers);
         Route::get('/students', [CredentialReprintRequestController::class, 'students'])->middleware($viewers);
@@ -278,8 +278,6 @@ Route::middleware(['auth:sanctum', 'verified'])->group(function () {
             ->middleware('permission:approve credential reprints');
         Route::post('/{reprintRequest}/reject', [CredentialReprintRequestController::class, 'reject'])
             ->middleware('permission:approve credential reprints');
-        Route::post('/{reprintRequest}/payment', [CredentialReprintRequestController::class, 'registerPayment'])
-            ->middleware('permission:register credential payments');
         Route::post('/{reprintRequest}/cancel', [CredentialReprintRequestController::class, 'cancel'])
             ->middleware('permission:request credential reprints|approve credential reprints');
     });

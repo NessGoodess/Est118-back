@@ -7,6 +7,7 @@ use App\Enums\CredentialPrintReason;
 use App\Enums\CredentialSideStatus;
 use App\Enums\PrintBatchStrategy;
 use App\Enums\PrintJobStatus;
+use App\Models\AcademicYear;
 use App\Models\CredentialPrint;
 use App\Models\PrintJob;
 use App\Models\StudentCredentialTracking;
@@ -605,16 +606,18 @@ class CredentialPrintService
      * @param  array<int, int>  $studentIds
      * @return array<int, CredentialPrint>
      */
-    public function latestByStudentIds(array $studentIds): array
+    public function latestByStudentIds(array $studentIds, ?int $yearId = null): array
     {
         $studentIds = array_values(array_unique(array_map('intval', $studentIds)));
-        if ($studentIds === []) {
+        $yearId = $this->yearIdOrActive($yearId);
+        if ($studentIds === [] || ! $yearId) {
             return [];
         }
 
         $cards = $this->cardsWithRelations(
             CredentialPrint::query()
                 ->whereIn('student_id', $studentIds)
+                ->where('academic_year_id', $yearId)
                 ->orderByDesc('id')
                 ->get()
         );
@@ -810,5 +813,10 @@ class CredentialPrintService
         ]);
 
         return $cards;
+    }
+
+    private function yearIdOrActive(?int $yearId): ?int
+    {
+        return $yearId ?: AcademicYear::activeId();
     }
 }

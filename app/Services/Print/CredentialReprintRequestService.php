@@ -4,6 +4,7 @@ namespace App\Services\Print;
 
 use App\Enums\CredentialReprintReason;
 use App\Enums\CredentialReprintStatus;
+use App\Models\AcademicYear;
 use App\Models\CredentialReprintRequest;
 use App\Models\Student;
 use App\Models\User;
@@ -16,13 +17,12 @@ use Illuminate\Validation\ValidationException;
 class CredentialReprintRequestService
 {
     /** Filter buckets shown as chips; "closed" groups every final status. */
-    public const BUCKETS = ['pending', 'awaiting_payment', 'ready_to_print', 'queued', 'closed'];
+    public const BUCKETS = ['pending', 'ready_to_print', 'queued', 'closed'];
 
     private const RELATIONS = [
         'student.profile:id,first_name,last_name,second_last_name',
         'requester:id,name',
         'reviewer:id,name',
-        'payer:id,name',
     ];
 
     /**
@@ -76,9 +76,7 @@ class CredentialReprintRequestService
         $this->assertStatus($request, [CredentialReprintStatus::Pending], 'aprobar');
 
         $request->update([
-            'status' => $request->is_chargeable
-                ? CredentialReprintStatus::AwaitingPayment
-                : CredentialReprintStatus::ReadyToPrint,
+            'status' => CredentialReprintStatus::ReadyToPrint,
             'reviewed_by' => $user->id,
             'reviewed_at' => now(),
         ]);
@@ -88,10 +86,7 @@ class CredentialReprintRequestService
 
     public function reject(CredentialReprintRequest $request, User $user, string $reason): CredentialReprintRequest
     {
-        $this->assertStatus($request, [
-            CredentialReprintStatus::Pending,
-            CredentialReprintStatus::AwaitingPayment,
-        ], 'rechazar');
+        $this->assertStatus($request, [CredentialReprintStatus::Pending], 'rechazar');
 
         $request->update([
             'status' => CredentialReprintStatus::Rejected,
@@ -103,30 +98,10 @@ class CredentialReprintRequestService
         return $request->load(self::RELATIONS);
     }
 
-    public function registerPayment(
-        CredentialReprintRequest $request,
-        User $user,
-        ?string $folio,
-        ?float $amount
-    ): CredentialReprintRequest {
-        $this->assertStatus($request, [CredentialReprintStatus::AwaitingPayment], 'registrar el pago de');
-
-        $request->update([
-            'status' => CredentialReprintStatus::ReadyToPrint,
-            'paid_by' => $user->id,
-            'paid_at' => now(),
-            'payment_folio' => $folio,
-            'payment_amount' => $amount,
-        ]);
-
-        return $request->load(self::RELATIONS);
-    }
-
     public function cancel(CredentialReprintRequest $request, User $user): CredentialReprintRequest
     {
         $this->assertStatus($request, [
             CredentialReprintStatus::Pending,
-            CredentialReprintStatus::AwaitingPayment,
             CredentialReprintStatus::ReadyToPrint,
         ], 'cancelar');
 
@@ -140,7 +115,7 @@ class CredentialReprintRequestService
     }
 
     /**
-     * @param  array{bucket?: ?string, reason?: ?string, search?: ?string, student_id?: ?int, class_group_id?: ?int, per_page?: ?int}  $filters
+     * @param  array{bucket?: ?string, reason?: ?string, search?: ?string, student_id?: ?int, class_group_id?: ?int, academic_year_id?: ?int, per_page?: ?int}  $filters
      */
     public function paginate(array $filters): LengthAwarePaginator
     {
@@ -171,7 +146,7 @@ class CredentialReprintRequestService
     /**
      * Counts per bucket with the same reason/search filters (chips ignore the bucket itself).
      *
-     * @param  array{reason?: ?string, search?: ?string, student_id?: ?int, class_group_id?: ?int}  $filters
+     * @param  array{reason?: ?string, search?: ?string, student_id?: ?int, class_group_id?: ?int, academic_year_id?: ?int}  $filters
      * @return array<string, int>
      */
     public function counts(array $filters = []): array
@@ -260,6 +235,8 @@ class CredentialReprintRequestService
             $query->where('class_group_id', (int) $filters['class_group_id']);
         }
 
+        $this->applyYearFilter($query, $filters);
+
         if (! empty($filters['reason'])) {
             $query->where('reason', $filters['reason']);
         }
@@ -279,6 +256,25 @@ class CredentialReprintRequestService
         }
     }
 
+    /** @param  array<string, mixed>  $filters */
+    private function applyYearFilter(Builder $query, array $filters): void
+    {
+        if (! empty($filters['academic_year_id'])) {
+            $query->where('academic_year_id', (int) $filters['academic_year_id']);
+
+            return;
+        }
+
+        if (! empty($filters['student_id']) || ! empty($filters['class_group_id'])) {
+            return;
+        }
+
+        $yearId = AcademicYear::activeId();
+        if ($yearId) {
+            $query->where('academic_year_id', $yearId);
+        }
+    }
+
     /** @param  array<int, CredentialReprintStatus>  $allowed */
     private function assertStatus(CredentialReprintRequest $request, array $allowed, string $action): void
     {
@@ -293,7 +289,6 @@ class CredentialReprintRequestService
     {
         return match ($status) {
             CredentialReprintStatus::Pending => 'pendiente de aprobación',
-            CredentialReprintStatus::AwaitingPayment => 'por pagar',
             CredentialReprintStatus::ReadyToPrint => 'lista para imprimir',
             CredentialReprintStatus::Queued => 'en impresión',
             CredentialReprintStatus::Printed => 'impresa',

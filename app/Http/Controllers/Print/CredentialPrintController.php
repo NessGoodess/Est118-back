@@ -107,7 +107,8 @@ class CredentialPrintController extends Controller
             ? $raw
             : preg_split('/\s*,\s*/', (string) $raw, -1, PREG_SPLIT_NO_EMPTY);
 
-        $latest = $this->cards->latestByStudentIds($ids);
+        $yearId = $this->queryAcademicYearId($request);
+        $latest = $this->cards->latestByStudentIds($ids, $yearId);
         $data = [];
         foreach ($latest as $studentId => $card) {
             $data[(string) $studentId] = $this->serializeCard($card);
@@ -399,5 +400,14 @@ class CredentialPrintController extends Controller
             'cancelled_by_name' => $job->canceller?->name,
             'cancelled_at' => $job->cancelled_at?->toIso8601String(),
         ];
+    }
+
+    private function queryAcademicYearId(Request $request): ?int
+    {
+        $id = $request->validate([
+            'academic_year_id' => ['nullable', 'integer', 'exists:academic_years,id'],
+        ])['academic_year_id'] ?? null;
+
+        return $id ? (int) $id : null;
     }
 }

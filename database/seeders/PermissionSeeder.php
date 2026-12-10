@@ -167,10 +167,9 @@ class PermissionSeeder extends Seeder
             // Teacher / staff badges (student cards keep view/edit students)
             'print credentials',
 
-            // Credential reprint requests: reception asks, school control approves, comptroller charges
+            // Credential reprint requests: reception asks, school control approves
             'request credential reprints',
             'approve credential reprints',
-            'register credential payments',
 
             // Admissions
             'view pre-enrollments',

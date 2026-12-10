@@ -4,6 +4,7 @@ namespace App\Services\Nfc;
 
 use App\Enums\EnrollmentStatus;
 use App\Events\NfcAssignmentUpdated;
+use App\Models\AcademicYear;
 use App\Models\NfcAssignments;
 use App\Models\Student;
 use App\Models\StudentCredentialTracking;
@@ -230,15 +231,17 @@ class NfcAssignmentService
      * @param  list<int>  $studentIds
      * @return array<string, array<string, mixed>>
      */
-    public function latestByStudents(array $studentIds): array
+    public function latestByStudents(array $studentIds, ?int $yearId = null): array
     {
-        if ($studentIds === []) {
+        $yearId = $yearId ?: AcademicYear::activeId();
+        if ($studentIds === [] || ! $yearId) {
             return [];
         }
 
         $jobs = NfcAssignments::query()
             ->with('student.profile')
             ->whereIn('student_id', $studentIds)
+            ->where('academic_year_id', $yearId)
             ->orderByDesc('id')
             ->get()
             ->unique('student_id');

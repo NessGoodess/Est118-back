@@ -364,6 +364,55 @@ class CredentialPrintFlowTest extends TestCase
         $this->assertSame([], $again['skipped']);
     }
 
+    public function test_latest_by_students_is_scoped_to_the_academic_year(): void
+    {
+        $ana = $this->makeStudent('ANA140198MOCRRNA9', 'Ana', 'Ciclo');
+        $this->enroll($ana);
+
+        $past = AcademicYear::factory()->create([
+            'is_active' => false,
+            'year_start' => '2025',
+            'year_end' => '2026',
+            'starts_on' => '2025-08-01',
+            'ends_on' => '2026-07-31',
+        ]);
+
+        $pastCard = CredentialPrint::query()->create([
+            'student_id' => $ana->id,
+            'academic_year_id' => $past->id,
+            'card_design_id' => $this->design->id,
+            'faces_mode' => 'single',
+            'front_status' => CredentialSideStatus::Printed,
+            'back_status' => CredentialSideStatus::NotApplicable,
+            'strategy' => PrintBatchStrategy::PerCard,
+            'batch_uuid' => (string) \Illuminate\Support\Str::uuid(),
+            'reason' => CredentialPrintReason::Initial,
+            'created_by' => $this->user->id,
+            'completed_at' => now(),
+            'front_printed_at' => now(),
+        ]);
+
+        $this->assertSame(
+            [],
+            $this->getJson('/api/credential-prints/latest-by-students?student_ids='.$ana->id)
+                ->assertOk()
+                ->json('data')
+        );
+
+        $this->getJson('/api/credential-prints/latest-by-students?student_ids='.$ana->id.'&academic_year_id='.$past->id)
+            ->assertOk()
+            ->assertJsonPath('data.'.$ana->id.'.id', $pastCard->id);
+
+        $currentId = app(CredentialPrintService::class)
+            ->createBatch([$ana->id], $this->user, $this->design->uuid)['cards']
+            ->first()
+            ->id;
+
+        $this->getJson('/api/credential-prints/latest-by-students?student_ids='.$ana->id)
+            ->assertOk()
+            ->assertJsonPath('data.'.$ana->id.'.id', $currentId);
+    }
+
     public function test_unique_index_rejects_a_second_open_card_for_the_same_student(): void
     {
         $ana = $this->makeStudent('ANA140114MOCRRNC7', 'Ana', 'Index');
